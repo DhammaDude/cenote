@@ -194,3 +194,11 @@ for component in off-chain protocol; do
       just -f "../$component/Justfile" test
   fi
 done
+
+# The web app, end to end in a real (headless) browser on this devnet: a
+# business and a backer with throwaway wallets, from creating a raise to
+# claiming a payout. Skips itself when Playwright's Chromium is not installed.
+if [ -f ../app/e2e/run.sh ]; then
+  echo "Running the app's browser end-to-end test against the devnet ..."
+  INDEXER_URL="$API_URL" YACI_ADMIN_URL="http://localhost:10000" sh ../app/e2e/run.sh
+fi

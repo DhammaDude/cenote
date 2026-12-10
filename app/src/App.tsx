@@ -1,5 +1,18 @@
 import type { BuiltTx } from "@meshsdk/core";
-import { AGREEMENT_ADA, type AgreementUtxo, type CenoteContract, type PayoutUtxo, type RaiseUtxo } from "cenote-off-chain";
+import {
+  AGREEMENT_ADA,
+  type AgreementUtxo,
+  backedOf,
+  type BackingUtxo,
+  BACKING_DEPOSIT,
+  type CenoteContract,
+  DAY_MS,
+  defaultMinTarget,
+  type PayoutUtxo,
+  type Raise,
+  type RaiseUtxo,
+  settlementFees,
+} from "cenote-off-chain";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { getBlob, getTerms, putBlobs, termsFile, type Terms } from "./blobs";
@@ -25,23 +38,41 @@ type Run = (label: string, build: () => Promise<BuiltTx>, after?: () => void) =>
 
 // ------------------------------- helpers -------------------------------------
 
-async function confirmed(hash: string) {
+/**
+ * Wait until a transaction is on chain and the wallet's address lists its
+ * change: an indexer can serve the transaction before its address index
+ * catches up, and the next transaction would then spend inputs this one spent.
+ */
+async function confirmed(hash: string, address?: string) {
   const { provider } = await chain();
+  let seen = 0;
   for (let i = 0; i < 90; i++) {
     try {
       await provider.get(`txs/${hash}`);
-      // One more beat so the indexer's UTxO view catches up with the tx.
-      await new Promise((r) => setTimeout(r, 3000));
-      return;
+      seen++;
+      // A wallet may send change to another of its addresses: give up waiting
+      // for this one after about half a minute.
+      if (!address || seen > 8 || (await provider.fetchAddressUTxOs(address)).some((u) => u.input.txHash === hash)) {
+        // One more beat for the wallet's own view.
+        await new Promise((r) => setTimeout(r, 1500));
+        return;
+      }
     } catch {
-      await new Promise((r) => setTimeout(r, 4000));
+      // not indexed yet
     }
+    await new Promise((r) => setTimeout(r, 4000));
   }
   throw new Error(`Transaction ${short(hash)} not seen on chain after 6 minutes`);
 }
 
 function errorText(err: unknown): string {
-  if (err instanceof Error) return err.message;
+  if (err instanceof Error) {
+    // Mesh wraps the ledger's or the provider's reason in `cause`.
+    const cause = (err as { cause?: unknown }).cause;
+    const reason =
+      cause instanceof Error ? cause.message : typeof cause === "string" ? cause : cause ? JSON.stringify(cause) : "";
+    return reason && !err.message.includes(reason) ? `${err.message} (${reason.slice(0, 600)})` : err.message;
+  }
   if (typeof err === "object" && err && "info" in err) return String((err as { info: unknown }).info);
   return String(err);
 }
@@ -54,7 +85,26 @@ function useNow(tick: number) {
   return now;
 }
 
-const pct = (raised: bigint, goal: bigint) => (goal === 0n ? 0 : Number((raised * 100n) / goal));
+const pct = (raised: bigint, goal: bigint) => (goal === 0n ? 0 : Math.min(100, Number((raised * 100n) / goal)));
+
+/** Money in a raise: settled into shares, plus backings still waiting. */
+function money(raise: Raise, backings: BackingUtxo[]) {
+  const pending = backedOf(
+    backings.filter((b) => b.backing.id === raise.id),
+    raise.sharePrice,
+  );
+  // Waiting backings of a cancelled raise are refunds, not money raised.
+  const counted = raise.status === "cancelled" ? 0n : pending;
+  return { pending, backed: raise.raised + counted };
+}
+
+/** How a raise reads to people: open, locked (succeeded), closed (missed), cancelled. */
+function statusOf(raise: Raise, now: number): { label: string; badge: string } {
+  if (raise.status === "funded") return { label: "funded", badge: "funded" };
+  if (raise.status === "cancelled") return { label: "cancelled", badge: "cancelled" };
+  if (now >= raise.deadline) return { label: "missed", badge: "expired" };
+  return { label: "open", badge: "open" };
+}
 
 // --------------------------------- app ---------------------------------------
 
@@ -78,7 +128,7 @@ export function App() {
         await built.sign();
         await built.submit();
         addToast({ type: "info", message: `${label}: submitted, waiting for the chain`, txHash: built.txHash, network });
-        await confirmed(built.txHash);
+        await confirmed(built.txHash, session?.address);
         addToast({ type: "success", message: `${label}: confirmed`, txHash: built.txHash, network });
         after?.();
         refresh();
@@ -90,7 +140,7 @@ export function App() {
         setBusy(null);
       }
     },
-    [addToast, network, refresh],
+    [addToast, network, refresh, session],
   );
 
   /** The wallet's document key pair; asks the wallet to sign a message once per device. */
@@ -106,7 +156,8 @@ export function App() {
     try {
       const api = await enableWallet(id);
       const contract = await contractFor(api);
-      setSession({ api, walletName: name, keyHash: await contract.walletKeyHash(), address: await api.getChangeAddress(), contract });
+      // Bech32, as backings record it (CIP-30 hands out hex).
+      setSession({ api, walletName: name, keyHash: await contract.walletKeyHash(), address: await contract.walletAddress(), contract });
       setKeys(null);
     } catch (err) {
       addToast({ type: "error", message: errorText(err), duration: 12_000 });
@@ -166,7 +217,8 @@ export function App() {
         )}
         <p className="footer-note">
           Cenote on {network ?? "an unknown network"} · non-custodial: funds sit in the Cenote script, never with an operator ·
-          protocol fee {(deployment?.feeBps ?? 0) / 100}% of a completed raise · an Anarchologic Labs app
+          protocol fee {(deployment?.feeBps ?? 0) / 100}% of a successful raise, paid by the business · refunds are free ·
+          an Anarchologic Labs app
         </p>
       </main>
     </div>
@@ -244,15 +296,21 @@ function Nav(props: { session: Session | null; onConnect: (id: string, name: str
 
 // ------------------------------ raise list -----------------------------------
 
-const HOW = [
-  ["Raise", "A business sets a goal, a share price and a deadline. Its financial documents are encrypted in its own browser."],
-  ["Back", "Backers buy shares in ADA. The money waits in the contract; if the goal is missed, every backer refunds in full."],
-  ["Read the books", "A backer signs the business's confidentiality terms with their wallet. Once approved, only they can open the documents."],
-  ["Share revenue", "The business deposits payouts per share. Holders claim their part; the contract stops anyone claiming twice."],
+const FOR_BUSINESSES = [
+  ["Set your terms", "A goal, a minimum you can work with, a share price, a deadline of 7 to 90 days, and the share of revenue you offer."],
+  ["Share your books privately", "Your financials are encrypted in your browser. Only backers who sign your confidentiality terms, and whom you approve, can open them."],
+  ["Get funded", "Reach your minimum before the deadline and the money comes to you as backings settle. The 3% fee is only taken on success."],
+] as const;
+
+const FOR_BACKERS = [
+  ["Back what you know", "Buy shares in ADA. Your money waits in its own place in the contract, not with us and not yet with the business."],
+  ["Change your mind", "Take your backing back any time until the raise reaches its target. If it misses, you get every lovelace back, free."],
+  ["Share in revenue", "When the business pays out, each share claims its part. The contract stops anyone claiming twice."],
 ] as const;
 
 function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate: (() => void) | null }) {
   const [raises, setRaises] = useState<RaiseUtxo[] | null>(null);
+  const [backings, setBackings] = useState<BackingUtxo[]>([]);
   const [terms, setTerms] = useState<Record<string, Terms | null>>({});
   const [error, setError] = useState<string | null>(null);
   const now = useNow(props.tick);
@@ -266,10 +324,11 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
   useEffect(() => {
     let live = true;
     contractFor(null)
-      .then((c) => c.raises())
-      .then(async (list) => {
+      .then(async (c) => [await c.raises(), await c.backings()] as const)
+      .then(async ([list, waiting]) => {
         if (!live) return;
         setRaises(list);
+        setBackings(waiting);
         const entries = await Promise.all(
           list.map(async (r) => [r.raise.id, await getTerms(r.raise.termsHash).catch(() => null)] as const),
         );
@@ -286,22 +345,48 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
       <section className="card hero">
         <h1>Invest in businesses you believe in. Share in their revenue.</h1>
         <p className="muted">
-          Cenote is investment crowdfunding on Cardano. Funds sit in the contract, never with us, and a business's real
-          financials are shared only with backers it approves.
+          Cenote is investment crowdfunding on Cardano, for businesses raising money and for the people backing them.
+          Funds sit in the contract, never with us, and a business's real financials are shared only with backers it
+          approves.
         </p>
-        <div className="how-grid">
-          {HOW.map(([title, text], i) => (
-            <div className="how-step" key={title}>
-              <span className="how-step__n">Step {i + 1}</span>
-              <h3>{title}</h3>
-              <p>{text}</p>
-            </div>
-          ))}
+        <div className="audience-grid">
+          <div className="audience">
+            <h2>Raise money for your business</h2>
+            <ol className="audience__steps">
+              {FOR_BUSINESSES.map(([title, text]) => (
+                <li key={title}>
+                  <h3>{title}</h3>
+                  <p>{text}</p>
+                </li>
+              ))}
+            </ol>
+            {props.onCreate ? (
+              <button type="button" className="primary" onClick={props.onCreate}>
+                Start a raise
+              </button>
+            ) : (
+              <span className="muted">Connect a wallet to start a raise</span>
+            )}
+          </div>
+          <div className="audience">
+            <h2>Back a business you believe in</h2>
+            <ol className="audience__steps">
+              {FOR_BACKERS.map(([title, text]) => (
+                <li key={title}>
+                  <h3>{title}</h3>
+                  <p>{text}</p>
+                </li>
+              ))}
+            </ol>
+            <a className="button-link" href="#raises">
+              See open raises
+            </a>
+          </div>
         </div>
       </section>
 
-      <div className="section-heading">
-        <h2>Open raises</h2>
+      <div className="section-heading" id="raises">
+        <h2>Raises</h2>
         {props.onCreate ? (
           <button type="button" className="primary" onClick={props.onCreate}>
             Start a raise
@@ -331,19 +416,18 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
       <div className="raise-grid">
         {raises?.map(({ raise }) => {
           const t = terms[raise.id];
-          const status = raise.status === "open" && now >= raise.deadline ? "closed" : raise.status;
+          const status = statusOf(raise, now);
+          const { backed } = money(raise, backings);
           return (
             <button type="button" key={raise.id} className="card raise-card" onClick={() => props.onOpen(raise.id)}>
               <span className="campaign-summary__top">
                 <span className="campaign-summary__title">{t?.name ?? `Raise ${short(raise.id)}`}</span>
-                <span className={`badge badge--${status === "closed" ? "expired" : status}`}>{status}</span>
+                <span className={`badge badge--${status.badge}`}>{status.label}</span>
               </span>
               <span className="muted">{t?.summary ?? "Terms not published in this store"}</span>
-              <span className="progress-track progress-track--thin">
-                <span className="progress-fill" style={{ width: `${pct(raise.raised, raise.goal)}%` }} />
-              </span>
+              <Progress backed={backed} raise={raise} thin />
               <span className="campaign-summary__meta mono">
-                {ada(raise.raised)} / {ada(raise.goal)} ADA · {ada(raise.sharePrice)} per share
+                {ada(backed)} / {ada(raise.goal)} ADA · {ada(raise.sharePrice)} per share
                 {raise.status === "open" ? ` · ${timeLeft(raise.deadline, now)}` : ""}
                 {t ? ` · ${t.revenueSharePct}% of revenue` : ""}
               </span>
@@ -370,6 +454,7 @@ function RaisePage(props: {
   const { addToast } = useToast();
   const [state, setState] = useState<{
     raise: RaiseUtxo | undefined;
+    backings: BackingUtxo[];
     payouts: PayoutUtxo[];
     agreements: AgreementUtxo[];
     shares: Map<number, bigint>;
@@ -384,13 +469,14 @@ function RaisePage(props: {
     (async () => {
       const contract = session?.contract ?? (await contractFor(null));
       const raise = await contract.raise(id);
-      const [payouts, agreements, walletShares, terms] = await Promise.all([
+      const [backings, payouts, agreements, walletShares, terms] = await Promise.all([
+        contract.backings(id),
         contract.payouts(id),
         contract.agreements(id),
         session ? contract.walletShares(id) : Promise.resolve(new Map<number, bigint>()),
         raise ? getTerms(raise.raise.termsHash).catch(() => null) : Promise.resolve(null),
       ]);
-      if (live) setState({ raise, payouts, agreements, shares: walletShares, terms });
+      if (live) setState({ raise, backings, payouts, agreements, shares: walletShares, terms });
     })().catch((err) => live && addToast({ type: "error", message: errorText(err) }));
     return () => {
       live = false;
@@ -432,17 +518,21 @@ function RaisePage(props: {
   const isBusiness = session?.keyHash === r.business;
   const isOpen = r.status === "open";
   const beforeDeadline = now < r.deadline;
+  const { backed, pending } = money(r, state.backings);
+  const sharesLeft = backed >= r.goal ? 0n : (r.goal - backed) / r.sharePrice;
   const totalShares = r.goal / r.sharePrice;
-  const sold = r.raised / r.sharePrice;
+  const myBackings = state.backings.filter((b) => b.backing.backer === session?.address);
+  const myPending = myBackings.reduce((n, b) => n + b.backing.shares, 0n);
   const mine = state.agreements.find((a) => a.agreement.backer === session?.keyHash);
-  const pending = state.agreements.filter((a) => a.agreement.sealedKey === null);
-  const round0 = state.shares.get(0) ?? 0n;
-  const refundable = r.status === "cancelled" || (isOpen && !beforeDeadline && r.raised < r.goal);
-  const status = isOpen && !beforeDeadline ? "closed" : r.status;
+  const requests = state.agreements.filter((a) => a.agreement.sealedKey === null);
+  const status = statusOf(r, now);
+  const canLock = isOpen && beforeDeadline && backed >= r.minTarget;
+  const refundable = r.status === "cancelled" || (isOpen && !beforeDeadline);
+  const fees = settlementFees(r.goal, contract?.feeBps ?? deployment?.feeBps ?? 0);
 
   const parseShares = () => {
     if (!/^\d+$/.test(shares) || BigInt(shares) <= 0n) throw new Error("Enter a whole number of shares");
-    if (BigInt(shares) > totalShares - sold) throw new Error(`Only ${totalShares - sold} share(s) left`);
+    if (BigInt(shares) > sharesLeft) throw new Error(`Only ${sharesLeft} share(s) left`);
     return BigInt(shares);
   };
 
@@ -478,27 +568,42 @@ function RaisePage(props: {
   };
 
   const t = state.terms;
+  const stage = isOpen
+    ? beforeDeadline
+      ? backed >= r.minTarget
+        ? `The minimum is reached. The raise locks when the goal is backed, or near the deadline. Until then backers can still take their backing back.`
+        : `It needs ${ada(r.minTarget - backed)} ADA more by the deadline to reach its minimum. If it misses, every backing is refunded in full.`
+      : "This raise missed its deadline. Every backing is refunded in full, at no cost to backers."
+    : r.status === "funded"
+      ? pending > 0n
+        ? "This raise succeeded and is locked. Backings are being settled: shares to backers, money to the business."
+        : "This raise succeeded. Every backing has been settled into shares."
+      : "The business cancelled this raise. Every backing is refunded in full, at no cost to backers.";
+
   return (
     <>
       {back}
       <section className="card stack">
         <div className="campaign-summary__top">
           <h1 style={{ margin: 0 }}>{t?.name ?? `Raise ${short(r.id)}`}</h1>
-          <span className={`badge badge--${status === "closed" ? "expired" : status}`}>{status}</span>
+          <span className={`badge badge--${status.badge}`}>{status.label}</span>
         </div>
         {t?.summary && <p className="muted">{t.summary}</p>}
-        <span className="progress-track">
-          <span className="progress-fill" style={{ width: `${pct(r.raised, r.goal)}%` }} />
-        </span>
+        <Progress backed={backed} raise={r} />
+        <p className="muted">{stage}</p>
         <div className="stat-grid">
-          <Stat label="Raised" value={`${ada(r.raised)} / ${ada(r.goal)} ADA`} />
-          <Stat label="Shares sold" value={`${sold} of ${totalShares}`} />
+          <Stat label="Backed" value={`${ada(backed)} / ${ada(r.goal)} ADA`} />
+          <Stat label="Minimum to succeed" value={`${ada(r.minTarget)} ADA`} />
           <Stat label="Share price" value={`${ada(r.sharePrice)} ADA`} />
-          <Stat label={isOpen ? "Closes" : "Payout rounds"} value={isOpen ? timeLeft(r.deadline, now) : String(r.rounds)} />
+          <Stat label="Shares" value={`${(backed / r.sharePrice).toString()} of ${totalShares}`} />
+          <Stat
+            label={isOpen ? "Deadline" : "Payout rounds"}
+            value={isOpen ? timeLeft(r.deadline, now) : String(r.rounds)}
+          />
           {t && <Stat label="Revenue share" value={`${t.revenueSharePct}% · ${t.payoutSchedule}`} />}
         </div>
         <p className="muted mono" style={{ fontSize: "0.72rem" }}>
-          Raise {r.id} · closes {new Date(r.deadline).toLocaleString()}
+          Raise {r.id} · deadline {new Date(r.deadline).toLocaleString()}
         </p>
       </section>
 
@@ -521,33 +626,91 @@ function RaisePage(props: {
         </section>
       )}
 
+      {session && (canLock || (r.status === "funded" && pending > 0n) || (refundable && pending > 0n)) && (
+        <section className="card stack">
+          <h2 style={{ margin: 0 }}>Move it along</h2>
+          <p className="muted">
+            The Cenote relayer does these steps on its own. Anyone can also do them now; the contract checks every
+            one, so nobody can take money that is not theirs.
+          </p>
+          <div className="btn-row">
+            {canLock && (
+              <button
+                type="button"
+                disabled={props.busy}
+                onClick={() => run("Lock the raise", async () => contract!.lock(raiseUtxo, state.backings))}
+              >
+                Lock the raise now (no more backings)
+              </button>
+            )}
+            {r.status === "funded" && pending > 0n && (
+              <button
+                type="button"
+                disabled={props.busy}
+                onClick={() => run("Settle backings", async () => contract!.settle(raiseUtxo, state.backings))}
+              >
+                Settle backings now
+              </button>
+            )}
+            {refundable && pending > 0n && (
+              <button
+                type="button"
+                disabled={props.busy}
+                onClick={() =>
+                  run("Refund backings", async () =>
+                    contract!.refund(raiseUtxo, myBackings.length > 0 ? myBackings : state.backings),
+                  )
+                }
+              >
+                {myBackings.length > 0 ? "Refund my backing now" : "Refund backings now"}
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+
       {session && !isBusiness && (
         <section className="card stack">
           <h2 style={{ margin: 0 }}>Your position</h2>
           <p className="muted">
-            {[...state.shares.entries()].map(([round, n]) => `${n} share(s) (round ${round})`).join(", ") || "You hold no shares in this raise."}
+            {[
+              ...[...state.shares.entries()].map(([round, n]) => `${n} share(s) (round ${round})`),
+              ...(myPending > 0n ? [`${myPending} share(s) backed, waiting to settle`] : []),
+            ].join(", ") || "You hold no shares in this raise."}
           </p>
-          {isOpen && beforeDeadline && sold === totalShares && <p className="muted">This raise is fully backed.</p>}
-          {isOpen && beforeDeadline && sold < totalShares && (
-            <div className="btn-row">
-              <input value={shares} onChange={(e) => setShares(e.target.value)} style={{ width: "6rem" }} aria-label="Shares" />
-              <button
-                type="button"
-                className="primary"
-                disabled={props.busy}
-                onClick={() => run("Back the raise", async () => contract!.back(raiseUtxo, parseShares()))}
-              >
-                Back {/^\d+$/.test(shares) ? ada(BigInt(shares) * r.sharePrice) : "?"} ADA
-              </button>
-              <span className="muted">{(totalShares - sold).toString()} share(s) left</span>
-            </div>
+          {isOpen && beforeDeadline && sharesLeft === 0n && <p className="muted">This raise is fully backed.</p>}
+          {isOpen && beforeDeadline && sharesLeft > 0n && (
+            <>
+              <div className="btn-row">
+                <input value={shares} onChange={(e) => setShares(e.target.value)} style={{ width: "6rem" }} aria-label="Shares" />
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={props.busy}
+                  onClick={() => run("Back the raise", async () => contract!.back(raiseUtxo, parseShares()))}
+                >
+                  Back {/^\d+$/.test(shares) ? ada(BigInt(shares) * r.sharePrice) : "?"} ADA
+                </button>
+                <span className="muted">{sharesLeft.toString()} share(s) left</span>
+              </div>
+              <p className="muted" style={{ fontSize: "0.82rem" }}>
+                Your wallet also puts down a {ada(BACKING_DEPOSIT)} ADA deposit, returned with your shares or your
+                refund.
+              </p>
+            </>
           )}
           <div className="btn-row">
-            {refundable && round0 > 0n && (
-              <button type="button" disabled={props.busy} onClick={() => run("Refund", async () => contract!.refund(raiseUtxo, round0))}>
-                Refund my {round0.toString()} share(s)
-              </button>
-            )}
+            {isOpen &&
+              myBackings.map((b) => (
+                <button
+                  type="button"
+                  key={`${b.utxo.input.txHash}#${b.utxo.input.outputIndex}`}
+                  disabled={props.busy}
+                  onClick={() => run("Take back my backing", async () => contract!.cancelBacking(b, raiseUtxo))}
+                >
+                  Take back my {b.backing.shares.toString()} share(s) ({ada(b.backing.shares * r.sharePrice)} ADA)
+                </button>
+              ))}
             {state.payouts.map((p) => {
               const held = state.shares.get(p.payout.round) ?? 0n;
               if (held === 0n) return null;
@@ -598,25 +761,26 @@ function RaisePage(props: {
       {isBusiness && (
         <section className="card stack">
           <h2 style={{ margin: 0 }}>Manage your raise</h2>
+          {isOpen && (
+            <p className="muted">
+              If the full goal is backed you receive {ada(fees.business)} ADA: {ada(fees.fee)} ADA protocol fee and{" "}
+              {ada(fees.relay)} ADA relay fee come off. Nothing is charged if the raise misses.
+            </p>
+          )}
           <div className="btn-row">
-            {isOpen && r.raised === r.goal && (
-              <button type="button" className="primary" disabled={props.busy} onClick={() => run("Withdraw", async () => contract!.withdraw(raiseUtxo))}>
-                Withdraw {ada(r.raised)} ADA
-              </button>
-            )}
-            {isOpen && beforeDeadline && (
+            {isOpen && (
               <button type="button" disabled={props.busy} onClick={() => run("Cancel raise", async () => contract!.cancel(raiseUtxo))}>
-                Cancel the raise (backers can then refund)
+                Cancel the raise (every backing is refunded)
               </button>
             )}
             <button type="button" onClick={readDocs}>
               Open my documents
             </button>
           </div>
-          {r.status === "funded" && (
+          {r.status === "funded" && r.raised > 0n && (
             <div className="btn-row">
               <input value={perShare} onChange={(e) => setPerShare(e.target.value)} style={{ width: "7rem" }} aria-label="ADA per share" />
-              <span className="muted">ADA per share</span>
+              <span className="muted">ADA per share, for {(r.raised / r.sharePrice).toString()} shares</span>
               <button
                 type="button"
                 className="primary"
@@ -628,8 +792,8 @@ function RaisePage(props: {
             </div>
           )}
           <h3 style={{ margin: "0.5rem 0 0" }}>Document requests</h3>
-          {pending.length === 0 && <p className="muted">No pending requests.</p>}
-          {pending.map((a) => (
+          {requests.length === 0 && <p className="muted">No pending requests.</p>}
+          {requests.map((a) => (
             <div key={a.agreement.backer} className="request-row">
               <span className="mono">{short(a.agreement.backer, 8)}</span>
               <button type="button" className="primary" disabled={props.busy} onClick={() => approve(a)}>
@@ -643,6 +807,20 @@ function RaisePage(props: {
   );
 }
 
+/** Backed money against the goal, with a mark at the minimum target. */
+function Progress({ backed, raise, thin }: { backed: bigint; raise: Raise; thin?: boolean }) {
+  return (
+    <span className={`progress-track${thin ? " progress-track--thin" : ""}`}>
+      <span className="progress-fill" style={{ width: `${pct(backed, raise.goal)}%` }} />
+      <span
+        className="progress-min"
+        style={{ left: `${pct(raise.minTarget, raise.goal)}%` }}
+        title={`Minimum ${ada(raise.minTarget)} ADA`}
+      />
+    </span>
+  );
+}
+
 function Stat({ label, value }: { label: string; value: string }) {
   return (
     <div className="stat">
@@ -653,6 +831,11 @@ function Stat({ label, value }: { label: string; value: string }) {
 }
 
 // ------------------------------ create raise ---------------------------------
+
+const DEFAULT_DAYS = 30;
+
+/** Milliseconds as days, to two decimals at most. */
+const days_ = (ms: number) => String(Math.round((ms / DAY_MS) * 100) / 100);
 
 const DEFAULT_CONFIDENTIALITY =
   "The backer agrees to keep the business's financial documents confidential, to use them only to evaluate this " +
@@ -673,10 +856,19 @@ function CreateRaise(props: {
     terms: "",
     confidentiality: DEFAULT_CONFIDENTIALITY,
     goal: "1000",
+    minTarget: "",
     price: "10",
-    days: "30",
+    days: String(DEFAULT_DAYS),
   });
   const [file, setFile] = useState<File | null>(null);
+  const durations = props.session.contract.durations;
+  const minHint = (() => {
+    try {
+      return `${ada(defaultMinTarget(lovelace(form.goal), lovelace(form.price)))} (75% of the goal)`;
+    } catch {
+      return "75% of the goal";
+    }
+  })();
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
 
   const submit = async () => {
@@ -689,8 +881,17 @@ function CreateRaise(props: {
         const goal = lovelace(form.goal);
         const price = lovelace(form.price);
         if (price === 0n || goal % price !== 0n) throw new Error("The goal must be a whole number of shares");
+        const minTarget = form.minTarget.trim() ? lovelace(form.minTarget) : defaultMinTarget(goal, price);
+        if (minTarget <= 0n || minTarget > goal || minTarget % price !== 0n) {
+          throw new Error("The minimum must be a whole number of shares, up to the goal");
+        }
+        const { min, max } = props.session.contract.durations;
         const days = Number(form.days);
-        if (!Number.isFinite(days) || days <= 0 || days > 365) throw new Error("Duration must be 1 to 365 days");
+        // On a public network: 7 to 90 days. A local devnet deployment may allow shorter.
+        const ms = Math.round(days * DAY_MS);
+        if (!Number.isFinite(days) || ms < min + 10 * 60_000 || ms > max) {
+          throw new Error(`The deadline must be ${days_(min)} to ${days_(max)} days away`);
+        }
         const share = Number(form.revenueSharePct);
         if (!Number.isFinite(share) || share <= 0 || share > 100) throw new Error("Revenue share must be 0 to 100%");
 
@@ -710,9 +911,10 @@ function CreateRaise(props: {
         });
         // One wallet signature covers both uploads.
         const [docsHash, termsHash] = await putBlobs(props.session.api, [{ bytes: bundle, type: "application/json" }, terms]);
-        const deadline = (await chainNow()) + Math.round(days * 86_400_000);
+        const deadline = (await chainNow()) + ms;
         const { built, id } = await props.session.contract.createRaise({
           goal,
+          minTarget,
           sharePrice: price,
           deadline,
           termsHash: termsHash!,
@@ -729,9 +931,12 @@ function CreateRaise(props: {
     <section className="card stack">
       <h1 style={{ margin: 0 }}>Start a raise</h1>
       <p className="muted">
-        Backers buy shares in your raise. If it reaches its goal by the deadline, you withdraw the funds and later deposit
-        revenue payouts that holders claim. If it misses, backers take their money back. Your financial documents are
-        encrypted in this browser and shared only with backers who sign your terms and whom you approve.
+        Backers buy shares in your raise. If backings reach your minimum by the deadline, the raise succeeds: the money
+        comes to your wallet as each backing settles, less the {(deployment?.feeBps ?? 0) / 100}% protocol fee and a
+        0.25% relay fee (at least 1 ADA a settlement). It stops taking backings once your goal is reached. If it misses,
+        every backer is refunded in full and you pay nothing. Later you deposit revenue payouts that share holders claim.
+        Your financial documents are encrypted in this browser and shared only with backers who sign your terms and
+        whom you approve.
       </p>
       <div className="form-grid">
         <label className="form-group">
@@ -744,10 +949,15 @@ function CreateRaise(props: {
           Goal (ADA) <input value={form.goal} onChange={set("goal")} inputMode="decimal" />
         </label>
         <label className="form-group">
+          Minimum to succeed (ADA)
+          <input value={form.minTarget} onChange={set("minTarget")} inputMode="decimal" placeholder={minHint} />
+        </label>
+        <label className="form-group">
           Share price (ADA) <input value={form.price} onChange={set("price")} inputMode="decimal" />
         </label>
         <label className="form-group">
-          Open for (days) <input value={form.days} onChange={set("days")} inputMode="numeric" />
+          Open for (days, {days_(durations.min)} to {days_(durations.max)})
+          <input value={form.days} onChange={set("days")} inputMode="decimal" />
         </label>
         <label className="form-group">
           Revenue share (%) <input value={form.revenueSharePct} onChange={set("revenueSharePct")} inputMode="decimal" />

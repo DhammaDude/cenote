@@ -26,3 +26,8 @@ preview: build
 
 clean:
     rm -rf node_modules dist .data
+
+# Real-browser end-to-end test on a running devnet (run by `just test` at the
+# root, inside the devnet test). Needs: npx playwright install --with-deps chromium
+e2e:
+    sh e2e/run.sh

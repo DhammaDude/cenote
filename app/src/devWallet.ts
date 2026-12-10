@@ -1,4 +1,4 @@
-import { MeshWallet, YaciProvider } from "@meshsdk/core";
+import { CachedFetcher, MeshWallet, YaciProvider } from "@meshsdk/core";
 
 // DEVNET ONLY. A throwaway CIP-30 wallet for clicking through the app on a
 // local Yaci devnet: a fresh random mnemonic per browser tab (sessionStorage),
@@ -38,6 +38,15 @@ export function installDevWallet(indexerUrl: string, adminUrl: string, slot = "0
     key: { type: "mnemonic", words },
   });
 
+  // The app submits through its own provider, so this wallet never sees its
+  // transactions go out. Mesh caches chain reads per provider for 10 s; a wallet
+  // answering from that cache would offer inputs a transaction just spent.
+  // Extensions track their own pending transactions; this one reads afresh.
+  const fresh = <T,>(read: () => Promise<T>) => {
+    CachedFetcher.wrap(provider).clearVolatile();
+    return read();
+  };
+
   let ready: Promise<void> | null = null;
   const init = () =>
     (ready ??= (async () => {
@@ -55,8 +64,9 @@ export function installDevWallet(indexerUrl: string, adminUrl: string, slot = "0
   const api: Api = {
     getChangeAddress: () => wallet.getChangeAddressHex(),
     getNetworkId: async () => 0,
-    getUtxos: () => wallet.getUtxosHex(),
-    getCollateral: async () => [],
+    getUtxos: () => fresh(() => wallet.getUtxosHex()),
+    // As a wallet extension does: a pure-ADA UTxO of at least 5 ADA, read fresh.
+    getCollateral: () => fresh(() => wallet.getCollateralHex()),
     getUsedAddresses: async () => [await wallet.getChangeAddressHex()],
     getUnusedAddresses: async () => [],
     getRewardAddresses: async () => [],
@@ -66,7 +76,10 @@ export function installDevWallet(indexerUrl: string, adminUrl: string, slot = "0
     // CIP-30 passes the payload as hex; MeshWallet takes the text itself.
     signData: async (_address, payload) =>
       wallet.signData(new TextDecoder().decode(Uint8Array.from(payload.match(/../g) ?? [], (h) => parseInt(h, 16))), await wallet.getChangeAddress()),
-    submitTx: (tx) => provider.submitTx(tx),
+    // Through the wallet, not the provider: MeshWallet caches its UTxOs for a few
+    // seconds and only its own submit clears that cache. Submitting around it
+    // let the next transaction spend inputs this one already spent.
+    submitTx: (tx) => wallet.submitTx(tx),
   };
 
   const cardano = ((window as unknown as { cardano?: Record<string, unknown> }).cardano ??= {});

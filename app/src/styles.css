@@ -111,37 +111,89 @@
   font-size: clamp(1.6rem, 4vw, 2.3rem);
 }
 
-.how-grid {
+.audience-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 0.75rem;
-  margin-top: 1rem;
+  grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+  gap: 0.9rem;
+  margin-top: 1.1rem;
 }
 
-.how-step {
+.audience {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.7rem;
   border: 1px solid var(--border);
   border-radius: var(--radius-lg);
-  padding: 0.85rem;
+  padding: 1rem 1.05rem 1.1rem;
   background: color-mix(in srgb, var(--surface-soft) 60%, transparent);
 }
 
-.how-step__n {
+.audience h2 {
+  margin: 0;
+  font-size: 1.15rem;
+}
+
+.audience__steps {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+  display: grid;
+  gap: 0.6rem;
+  flex: 1;
+}
+
+.audience__steps li {
+  counter-increment: step;
+  position: relative;
+  padding-left: 1.9rem;
+}
+
+.audience__steps li::before {
+  content: counter(step);
+  position: absolute;
+  left: 0;
+  top: 0.05rem;
+  width: 1.35rem;
+  height: 1.35rem;
+  border-radius: 999px;
+  display: grid;
+  place-items: center;
   font-family: var(--font-mono);
   font-size: 0.72rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
   color: var(--ember);
+  border: 1px solid color-mix(in srgb, var(--ember) 45%, transparent);
 }
 
-.how-step h3 {
-  margin: 0.3rem 0 0.25rem;
-  font-size: 1rem;
+.audience__steps h3 {
+  margin: 0 0 0.15rem;
+  font-size: 0.95rem;
 }
 
-.how-step p {
+.audience__steps p {
   margin: 0;
   color: var(--muted);
   font-size: 0.86rem;
+}
+
+.progress-track {
+  position: relative;
+  overflow: visible;
+}
+
+.progress-track .progress-fill {
+  border-radius: 999px;
+}
+
+.progress-min {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 2px;
+  margin-left: -1px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--text) 70%, transparent);
 }
 
 .raise-grid {

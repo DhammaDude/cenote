@@ -21,6 +21,8 @@ export type Deployment = {
   settings: SettingsDeployment;
   feeBps: number;
   feeAddress: string;
+  minDurationMs?: number;
+  maxDurationMs?: number;
   policyId?: string;
   address?: string;
 };
@@ -153,6 +155,8 @@ export async function contractFor(wallet: TxWallet | null): Promise<CenoteContra
     settings: settingsRef(),
     feeBps: deployment.feeBps,
     feeAddress: deployment.feeAddress,
+    minDurationMs: deployment.minDurationMs,
+    maxDurationMs: deployment.maxDurationMs,
     ttlMs: isDevnet ? 120_000 : undefined,
   });
 }
