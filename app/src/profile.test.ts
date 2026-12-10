@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { imageType, initials, linkProblem, profileProblem } from "./profile";
+import { imageTooLarge, imageType, initials, linkProblem, profileProblem } from "./profile";
 
 const H = "a".repeat(64);
 
@@ -75,5 +75,23 @@ describe("initials", () => {
   it("gives two letters without the demo marker", () => {
     expect(initials("Northfield Greenhouses (demo)")).toBe("NG");
     expect(initials("Nodewell")).toBe("NO");
+  });
+});
+
+describe("imageTooLarge", () => {
+  const pngHeader = (w: number, h: number) => {
+    const b = new Uint8Array(32);
+    b.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52]);
+    new DataView(b.buffer).setUint32(16, w);
+    new DataView(b.buffer).setUint32(20, h);
+    return b;
+  };
+  it("refuses pictures that declare huge dimensions or are too big", () => {
+    expect(imageTooLarge(pngHeader(1600, 900))).toBe(false);
+    expect(imageTooLarge(pngHeader(50_000, 50_000))).toBe(true);
+    expect(imageTooLarge(pngHeader(100, 9000))).toBe(true);
+    const gif = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x10, 0x27, 0x10, 0x27]);
+    expect(imageTooLarge(gif)).toBe(true);
+    expect(imageTooLarge(new Uint8Array(2_000_001))).toBe(true);
   });
 });

@@ -108,6 +108,29 @@ export function imageType(bytes: Uint8Array): "image/png" | "image/jpeg" | "imag
   return null;
 }
 
+/** Largest showcase picture the app will display, in bytes and in pixels per side. */
+export const SHOWN_IMAGE_MAX_BYTES = 2_000_000;
+export const SHOWN_IMAGE_MAX_SIDE = 8192;
+
+/**
+ * True if a stored picture is too big to show. The app resizes pictures before
+ * upload, but anyone can upload their own: a small file can still declare huge
+ * dimensions and stall a visitor's browser while it decodes.
+ */
+export function imageTooLarge(bytes: Uint8Array): boolean {
+  if (bytes.length > SHOWN_IMAGE_MAX_BYTES) return true;
+  const type = imageType(bytes);
+  const be32 = (i: number) => ((bytes[i]! << 24) | (bytes[i + 1]! << 16) | (bytes[i + 2]! << 8) | bytes[i + 3]!) >>> 0;
+  const le16 = (i: number) => bytes[i]! | (bytes[i + 1]! << 8);
+  if (type === "image/png" && bytes.length >= 24) {
+    return be32(16) > SHOWN_IMAGE_MAX_SIDE || be32(20) > SHOWN_IMAGE_MAX_SIDE;
+  }
+  if (type === "image/gif" && bytes.length >= 10) {
+    return le16(6) > SHOWN_IMAGE_MAX_SIDE || le16(8) > SHOWN_IMAGE_MAX_SIDE;
+  }
+  return false;
+}
+
 /** Up to two letters for a business with no logo. */
 export function initials(name: string): string {
   const words = name.replace(/\(demo\)/i, "").trim().split(/\s+/).filter(Boolean);

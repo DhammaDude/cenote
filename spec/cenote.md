@@ -206,3 +206,15 @@ remedy; the chain is the proof of who signed what, and when.
   address after its backings are refunded; closing it is future work.
 - The settle relay fee has a 1 ADA floor, so settling very small backings one
   at a time costs the business proportionally more; the relayer batches them.
+- A deposit made while some backings of a locked raise are still unsettled
+  would skip those shares (they settle into the next round) yet still count
+  toward `paid_per_share`. The contract cannot see unsettled backings, so the
+  off-chain library and the app refuse a deposit until every backing has
+  settled. A business building its own transactions could still do it.
+- The hosted document store and chain relay rate limit per wallet and per
+  visitor, but per server instance only, and a new wallet costs nothing; a
+  determined uploader can still fill storage. Stored files are never run as
+  pages (served as attachments under a sandboxing policy).
+- A backer's document key is derived from a wallet signature and cached in the
+  browser's local storage, so a script injected into the page could read it.
+  The hosted site sends a strict Content-Security-Policy to prevent that.

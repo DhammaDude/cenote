@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 
 import { getBlob } from "./blobs";
-import { imageType } from "./profile";
+import { imageTooLarge, imageType } from "./profile";
 
 // Browser-only helpers for the showcase pictures.
 
@@ -55,7 +55,8 @@ export function useBlobImage(hash: string | undefined): string | null {
       pending = getBlob(hash)
         .then((bytes) => {
           const type = bytes && imageType(bytes);
-          return bytes && type ? URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type })) : null;
+          // Not a supported picture, or too big to show safely: show nothing.
+          return bytes && type && !imageTooLarge(bytes) ? URL.createObjectURL(new Blob([new Uint8Array(bytes)], { type })) : null;
         })
         .catch(() => null);
       cache.set(hash, pending);

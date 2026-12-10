@@ -28,6 +28,9 @@ const reply = (status: number, body: BodyInit | null, type = "text/plain") =>
     headers: {
       "Content-Type": type,
       "X-Content-Type-Options": "nosniff",
+      // Stored files are anyone's bytes: never let a browser run one as a page on this origin.
+      "Content-Security-Policy": "default-src 'none'; sandbox",
+      "Content-Disposition": "attachment",
       "Cache-Control": status === 200 ? "public, max-age=31536000, immutable" : "no-store",
     },
   });

@@ -3,6 +3,31 @@
 What changed in Cenote, in plain words, newest first. Each entry matches one or more
 commits; `git log` has the detail. Network: Cardano preprod testnet only.
 
+## 2026-12-10 (internal review)
+
+An internal review of the contract, off-chain library, relayer, hosted functions
+and app, with automated tests for every fix. An independent audit is planned.
+
+### Fixed
+- A terms file whose name or summary was not text could crash the raise list for
+  every visitor. Terms are now fully checked (shape, types, lengths) before they
+  are shown; deals with an unknown type, repayment or frequency are refused.
+- A payout deposited while backings were still settling skipped those late shares
+  but still counted toward what each share is owed. The library and the app now
+  refuse a deposit until every backing has settled (see spec, known limits).
+- Clearer errors for deposits on raises that are not funded or have no shares yet.
+- Create form limits now match what the app accepts; duplicate list keys fixed;
+  decrypted documents are saved under a sanitised file name.
+
+### Security
+- The hosted chain relay forwards only the provider reads the app needs (deny by
+  default) and rate limits each visitor, so it cannot be used as an open gateway.
+- Files read back from the document store are served as attachments under a
+  sandboxing policy, so an uploaded file can never run as a page on the site.
+- The site sends a strict Content-Security-Policy, HSTS, a Permissions-Policy and
+  a same-origin opener policy.
+- Showcase pictures that are too large, or declare huge dimensions, are not shown.
+
 ## 2026-12-10
 
 ### Added

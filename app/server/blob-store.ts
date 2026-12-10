@@ -29,6 +29,9 @@ function send(res: ServerResponse, status: number, body: string | Buffer, type =
   res.statusCode = status;
   res.setHeader("Content-Type", type);
   res.setHeader("X-Content-Type-Options", "nosniff");
+  // Stored files are anyone's bytes: never let a browser run one as a page on this origin.
+  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+  res.setHeader("Content-Disposition", "attachment");
   res.setHeader("Cache-Control", status === 200 ? "public, max-age=31536000, immutable" : "no-store");
   res.end(body);
 }
