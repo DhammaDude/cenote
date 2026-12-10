@@ -73,8 +73,9 @@ function sameOrigin(req: IncomingMessage): boolean {
 
 export function blobStore(dir: string, opts: { now?: () => number } = {}) {
   mkdirSync(dir, { recursive: true });
-  const perAddress = new RateLimiter(20, 60 * 60 * 1000);
-  const perIp = new RateLimiter(40, 60 * 60 * 1000);
+  // A raise uploads up to 7 files (documents, terms, logo, cover, 3 gallery): 6 raises an hour per wallet.
+  const perAddress = new RateLimiter(42, 60 * 60 * 1000);
+  const perIp = new RateLimiter(84, 60 * 60 * 1000);
   const now = opts.now ?? Date.now;
 
   return async (req: IncomingMessage, res: ServerResponse, next: Next) => {

@@ -18,8 +18,9 @@ if (!(globalThis as { crypto?: unknown }).crypto) {
 }
 
 const HASH = /^[0-9a-f]{64}$/;
-const perAddress = new RateLimiter(20, 60 * 60 * 1000);
-const perIp = new RateLimiter(40, 60 * 60 * 1000);
+// A raise uploads up to 7 files (documents, terms, logo, cover, 3 gallery): 6 raises an hour per wallet.
+const perAddress = new RateLimiter(42, 60 * 60 * 1000);
+const perIp = new RateLimiter(84, 60 * 60 * 1000);
 
 const reply = (status: number, body: BodyInit | null, type = "text/plain") =>
   new Response(body, {
