@@ -233,3 +233,11 @@
   z-index: 0;
   filter: blur(1.2px);
 }
+
+/* The Cenote logo in the nav (public/cenote-logo.svg, vector). */
+.brand-logo {
+  width: 41px;
+  height: 36px;
+  flex: 0 0 auto;
+  filter: drop-shadow(0 0 10px rgba(46, 196, 255, 0.25));
+}

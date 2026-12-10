@@ -3,7 +3,6 @@ import { AGREEMENT_ADA, type AgreementUtxo, type CenoteContract, type PayoutUtxo
 import { useCallback, useEffect, useMemo, useState } from "react";
 
 import { getBlob, getTerms, putBlobs, termsFile, type Terms } from "./blobs";
-import { CenoteMark } from "./CenoteMark";
 import {
   chain,
   chainNow,
@@ -197,7 +196,7 @@ function Nav(props: { session: Session | null; onConnect: (id: string, name: str
           props.onHome();
         }}
       >
-        <CenoteMark animated />
+        <img src="/cenote-logo.svg" alt="" className="brand-logo" width="41" height="36" />
         <span className="brand-stack">
           <span className="brand-word">Cenote</span>
           <span className="brand-tag">Invest in what you know</span>
