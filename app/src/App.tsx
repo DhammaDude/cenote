@@ -345,6 +345,12 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
     };
   }, [props.tick, poll]);
 
+  // A raise whose terms were never published here (a command-line test raise, for example) is left out,
+  // unless backings still wait on it, so nobody loses sight of money they can take back.
+  const shown = raises?.filter(
+    (r) => terms[r.raise.id] !== null || backings.some((b) => b.backing.id === r.raise.id),
+  );
+
   return (
     <>
       <section className="card hero">
@@ -413,13 +419,13 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
           </p>
         </section>
       )}
-      {raises?.length === 0 && (
+      {shown?.length === 0 && (
         <section className="card empty-state">
           <p className="muted">No raises yet. Connect a wallet and start the first one.</p>
         </section>
       )}
       <div className="raise-grid">
-        {raises?.map(({ raise }) => {
+        {shown?.map(({ raise }) => {
           const t = terms[raise.id];
           const status = statusOf(raise, now);
           const { backed } = money(raise, backings);
