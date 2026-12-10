@@ -2,14 +2,14 @@
   "network": "preprod",
   "settings": {
     "seedUtxo": {
-      "txHash": "b74058499bbff345daf787f66016326e7eddc245d903b753e3e497985319e5ff",
-      "outputIndex": 0
+      "txHash": "42fa220dc0ff3528997836ff87fde9ba7b169a6c55d3e6072b29c40e7216d6ea",
+      "outputIndex": 1
     },
     "authKeyHash": "4766de242bd07ec498bea44d65ad6183a8645f6b5f67cbf364966e99",
     "applyDelay": 0
   },
-  "feeBps": 100,
+  "feeBps": 300,
   "feeAddress": "addr_test1qprkdh3y90g8a3ych6jy6eddvxp6sezldd0k0jlnvjtxaxg7njfrsagmsmk3lmaj46un8v4qgfx3vfk6q9pl8hzfsnvsjsmrl2",
-  "policyId": "521cdebc8aa8de2ce89fd9e2f56952c2f3b47351b8639a099eaecc8e",
-  "address": "addr_test1wpfpeh4u325dut8gnlv79atf2tp08drn2xux8xsfn6hverstsd9jv"
+  "policyId": "7188cf3d2f4a904364f8a534c76ac8e239dcc187b8b9a2b7872d14c7",
+  "address": "addr_test1wpcc3nea9a9fqsmylzjnf3m2er3rnhxps7utng4hsuk3f3cc6v50n"
 }

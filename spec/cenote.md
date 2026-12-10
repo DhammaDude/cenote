@@ -1,7 +1,10 @@
 # Cenote protocol specification
 
 Cenote is community investment crowdfunding on Cardano. A business raises ADA
-from many backers. Backers receive share tokens. When the business earns
+from many backers. Each backing waits in its own UTxO until the raise either
+reaches its minimum target before its deadline (then every backing settles into
+share tokens for the backer and money for the business) or fails (then every
+backing is refunded in full). When the business earns
 revenue, it deposits a payout and every share token claims its slice, enforced
 by the contract. Before backing, a backer can sign the business's
 confidentiality terms on chain and, once the business approves, read its
@@ -14,9 +17,14 @@ away, every raise, refund and claim would still work.
 
 | Actor | Who | Can |
 |---|---|---|
-| Business | the key hash in a raise's datum | create a raise, cancel it before the deadline, withdraw a full raise, deposit payouts, approve backers' document access |
-| Backer | anyone | back an open raise, refund a failed or cancelled raise, claim payouts, sign a raise's terms, close their own agreement |
-| Protocol | the Settings owner and the fee address (validator parameters) | pause new money coming in; receive the protocol fee on each successful raise |
+| Business | the key hash in a raise's datum | create a raise, cancel it while it is open, deposit payouts, approve backers' document access |
+| Backer | anyone | back an open raise, take a backing back until the raise is locked, claim payouts, sign a raise's terms, close their own agreement |
+| Anyone (normally the relayer) | any wallet | lock a raise whose backings reach its minimum, settle a locked raise's backings, refund a cancelled or failed raise's backings |
+| Protocol | the Settings owner and the fee address (validator parameters) | pause new money coming in; receive the protocol fee on each settled backing |
+
+The relayer (`off-chain/src/relayer.ts`) is a convenience, not a trusted party:
+every action it takes is one the validator allows anyone to take, and checks in
+full. If it stopped, anyone could do the same from the app or the CLI.
 
 ## 2. One script
 
@@ -29,9 +37,15 @@ Parameters (fixed per deployment):
 
 - `settings_policy`, `settings_token_name`: the contracts-library Settings
   instance whose `pause_protocol` flag gates new money.
-- `fee_bps`: protocol fee in basis points (at most 1000), taken once, on a
-  successful withdrawal.
+- `fee_bps`: protocol fee in basis points (at most 1000; 300 on the preprod
+  deployment), taken from each settled backing, paid by the business.
 - `fee_address`: where the fee goes.
+- `min_duration`, `max_duration`: how far from creation a raise's deadline may
+  be (7 and 90 days on public networks; the devnet tests use shorter).
+
+Constants: the relay fee is 0.25% of a settlement, at least 1 ADA (Hearth's
+rule), paid from the business's side; a backing carries a 2 ADA deposit on top
+of what it backs, returned with the shares or the refund.
 
 ## 3. Identity and tokens
 
@@ -45,29 +59,35 @@ big-endian round number:
 | Token | Name | Quantity | Lives in |
 |---|---|---|---|
 | Raise state | `"S" ++ id` | 1, ever | the raise UTxO |
+| Backing | `"B" ++ id` | 1 per backing | a backing UTxO, until settled or refunded |
 | Share, round r | `"H" ++ id ++ r` | one per share | backers' wallets |
 | Payout, round r | `"P" ++ id ++ r` | 1 per round | the round-r payout UTxO |
 | Agreement | `"A" ++ id` | 1 per agreement | an agreement UTxO |
 
-A Cenote UTxO is genuine only if it holds the matching state, payout or
-agreement token. Tokens of this policy can only be minted in the transactions
-below, so a UTxO someone sends to the address by hand, without the token, is
-ignored by the app and cannot satisfy any check.
+A Cenote UTxO is genuine only if it holds the matching state, backing, payout
+or agreement token. Tokens of this policy can only be minted in the
+transactions below, so a UTxO someone sends to the address by hand, without the
+token, is ignored by the app and cannot satisfy any check (a look-alike backing
+cannot count towards a lock, for example).
 
 ## 4. Datums
 
 ```
 Raise {
   id, business: VerificationKeyHash,
+  business_address: Address,  -- a key address; settled money goes here
   goal: Int,            -- lovelace; also the cap
+  min_target: Int,      -- lovelace; 0 < min_target <= goal, whole shares (default 75% of goal)
   share_price: Int,     -- lovelace per share; goal % share_price == 0
   deadline: POSIXTime,
   terms_hash: ByteArray,   -- 32 bytes: offering terms + confidentiality agreement
   docs_hash: ByteArray,    -- 32 bytes: the encrypted financial document bundle
-  raised: Int,
-  status: Open | Funded | Cancelled,
+  raised: Int,          -- lovelace settled so far (shares issued x share_price)
+  status: Open | Funded | Cancelled,   -- Funded means locked: it succeeded
   rounds: Int,          -- payout rounds deposited so far
 }
+
+Backing { id, backer: Address, shares: Int }   -- backer: a key address
 
 Payout { id, round: Int, per_share: Int }
 
@@ -81,24 +101,26 @@ Agreement {
 
 ## 5. Transactions
 
-Every spend checks, before anything else:
-
-- exactly one input in the transaction comes from the Cenote script
-  (blocks double satisfaction and cross-raise batching);
-- the full set of Cenote tokens minted or burned equals exactly what the action
-  expects (no extra minting can ride along);
-- every continuation output goes back to the same address, with an inline
-  datum, no reference script, and exactly the expected non-ADA value (no junk
-  tokens can be added to bloat a UTxO).
+Every action checks that the full set of Cenote tokens minted or burned equals
+exactly what it expects (no extra minting can ride along), and that every Cenote
+output goes back to the one address with an inline datum, no reference script,
+and exactly the expected tokens. Single-UTxO actions also require that exactly
+one input comes from the Cenote script, which blocks double satisfaction.
+Settle and Refund spend the raise and a batch of its backings together; there
+the raise's handler checks every backing at once, outputs are matched to
+backings by position (so one output can never pay two backings), and the raise
+and those backings must be the only Cenote inputs.
 
 | Action | Who signs | When | Effect |
 |---|---|---|---|
-| Create | business | not paused; before the deadline | spend `seed`, mint `S++id`, lock the Raise with `raised = 0`, `Open`, `rounds = 0` |
-| Back(n) | anyone | not paused; `Open`; whole validity range before the deadline | add `n * share_price` to the raise, `raised += n * share_price <= goal`, mint `n` round-0 shares |
-| Cancel | business | `Open`; before the deadline | status `Cancelled`; nothing else changes |
-| Withdraw | business | `Open`; `raised == goal` | status `Funded`; the raise keeps only its own min-ADA; `fee = raised * fee_bps / 10000` goes to `fee_address` |
-| Refund(n) | anyone | `Cancelled`, or `Open` and the whole validity range after the deadline with `raised < goal` | burn `n` round-0 shares, remove exactly `n * share_price` from the raise |
-| Deposit(p) | business | not paused; `Funded` | `rounds += 1`; mint `P++id++r` for `r = old rounds`; create a payout UTxO holding at least `p * goal / share_price` lovelace |
+| Create | business | not paused; deadline `min_duration` to `max_duration` away | spend `seed`, mint `S++id`, lock the Raise with `raised = 0`, `Open`, `rounds = 0` |
+| Back | anyone | not paused; raise `Open` (reference input); before the deadline | mint `B++id`; a new backing UTxO holding at least `shares * share_price + 2 ADA`; `0 < shares * share_price <= goal` |
+| CancelBacking | that backer's payment key | raise still `Open` | burn `B++id`; the backer takes the whole backing back |
+| Lock | anyone | `Open`; before the deadline | reference genuine backings of this raise adding up to at least `min_target`; status `Funded`; value unchanged |
+| Cancel | business | `Open` | status `Cancelled`; nothing else changes |
+| Settle | anyone | `Funded` | for each backing in the batch: `shares` round-`rounds` shares plus its deposit to the backer; mint those shares, burn the backing tokens; `raised += total`; at least `total - 3% - relay fee` to `business_address`, the 3% to `fee_address` |
+| Refund | anyone | `Cancelled`, or `Open` and the whole validity range after the deadline | each backing in the batch goes back, in full, to its backer; burn the backing tokens; the raise is unchanged |
+| Deposit(p) | business | not paused; `Funded`; some shares issued | `rounds += 1`; mint `P++id++r` for `r = old rounds`; create a payout UTxO holding at least `p * raised / share_price` lovelace |
 | Claim(n) | anyone | always | burn `n` round-r shares, mint `n` round-(r+1) shares, remove exactly `n * p` from the payout UTxO |
 | Sign | backer | raise not `Cancelled` | mint `A++id`, create an Agreement whose `terms_hash` equals the raise's (read as a reference input) |
 | Approve(k) | business of that raise | always | set `sealed_key = Some(k)` on one agreement; nothing else changes |
@@ -106,21 +128,31 @@ Every spend checks, before anything else:
 
 Rolling shares from round r to r+1 when claiming is what stops double claims:
 a token can claim round r exactly once, because claiming turns it into a
-round-(r+1) token. A holder who missed rounds claims them in order.
+round-(r+1) token. A holder who missed rounds claims them in order. A backing
+settled after payouts began receives shares of the current round, so it never
+claims a round deposited before it was settled.
+
+The relayer's rules (off-chain policy, not enforced on chain): lock as soon as
+backings reach the goal, or reach the minimum within an hour of the deadline;
+settle locked raises in batches of 8; refund cancelled raises at once and
+missed raises 24 hours after the deadline. Backings that land in the same
+block as the lock can take a raise slightly past its goal; they are settled
+like any other.
 
 ## 6. Invariants
 
-1. Money only leaves a raise through Withdraw (to the business, after a full
-   raise, minus the fee) or Refund (to whoever burns shares, exactly
-   `share_price` per share).
-2. A raise never holds more than `goal` from backers.
-3. Shares in circulation for round 0 always equal `raised / share_price` while
-   the raise is `Open` or `Cancelled`.
+1. A backing's money leaves it only to its backer (CancelBacking or Refund, in
+   full) or, once its raise is locked, split between the backer's shares, the
+   business and the fees (Settle).
+2. A raise is locked only if genuine backings of it adding up to its minimum
+   existed before its deadline. Once locked, no backing can be taken back or
+   refunded, and no new backing can be made.
+3. Shares in circulation always equal `raised / share_price` across rounds.
 4. A payout pays at most `per_share` per round-r share, once per share.
 5. Pausing stops new money coming in (Create, Back, Deposit). It never blocks
-   Refund, Claim, Withdraw, Cancel or agreements: nobody's money can be trapped
-   by a pause.
-6. The business can never take backers' money before a raise is full, and can
+   Lock, CancelBacking, Refund, Settle, Claim, Cancel or agreements: nobody's money
+   can be trapped by a pause.
+6. The business can never take backers' money before a raise succeeds, and can
    never stop a refund once a raise has failed or been cancelled.
 
 ## 7. Confidential documents
@@ -150,9 +182,11 @@ remedy; the chain is the proof of who signed what, and when.
 
 ## 8. Known limits (hackathon scope)
 
-- One UTxO per raise means backers of the same raise queue for it; fine at this
-  scale, batching is future work.
 - Payouts are in ADA. Stablecoin payouts are future work.
 - Dust left in a payout UTxO after every share has claimed stays there.
-- A full raise the business never withdraws stays locked; a withdrawal window
-  with automatic refunds after it is future work.
+- The goal caps each backing and the relayer locks at the goal, but backings
+  made in the same block as the lock can overshoot it slightly.
+- A cancelled or missed raise's own UTxO (its 3 ADA deposit) stays at the
+  address after its backings are refunded; closing it is future work.
+- The settle relay fee has a 1 ADA floor, so settling very small backings one
+  at a time costs the business proportionally more; the relayer batches them.

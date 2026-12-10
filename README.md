@@ -1,6 +1,6 @@
 # Cenote
 
-Investment crowdfunding on Cardano. A business raises money by selling shares; backers receive share tokens; the business later deposits revenue payouts that share holders claim. The business's real financial documents stay confidential: they are encrypted in the business's browser and shared only with backers who sign the offering terms with their wallet and whom the business approves.
+Investment crowdfunding on Cardano, for businesses raising money and for the people backing them. A business raises money by selling shares; backers receive share tokens; the business later deposits revenue payouts that share holders claim. The business's real financial documents stay confidential: they are encrypted in the business's browser and shared only with backers who sign the offering terms with their wallet and whom the business approves.
 
 Non-custodial throughout. Funds sit in one Aiken validator, never with an operator. Nobody, including the protocol owner, can move a backer's money except by the rules below.
 
@@ -8,13 +8,16 @@ Built for the Cardano DevX Hackathon 2026. Scaffolded with [cardano-init](https:
 
 ## How it works
 
-1. **Create.** A business opens a raise: goal, share price, deadline, public terms and the hash of its encrypted documents. A state token marks the raise's one UTxO.
-2. **Back.** Backers buy whole shares before the deadline; their ADA goes into the raise UTxO and they receive share tokens. The raise can never be oversold.
+1. **Create.** A business opens a raise: a goal (also the cap), a minimum it can work with (75% of the goal unless it sets another), a share price, a deadline 7 to 90 days away (30 by default), public terms and the hash of its encrypted documents.
+2. **Back.** Backers buy whole shares before the deadline. Each backing waits in its own UTxO in the contract, so any number of people can back at once. Until the raise is locked, a backer can take their backing back.
 3. **Documents.** A backer signs the terms on chain (an agreement UTxO holding their wallet-derived X25519 public key). The business approves by sealing the document key to that key. Only that backer can then decrypt the documents.
-4. **Withdraw or refund.** When the goal is met, the business withdraws the raise, minus a protocol fee (1% by default, capped at 10% on chain). If the deadline passes short of the goal, or the business cancels, every backer refunds in full.
-5. **Payouts.** The business deposits ADA per share. Each holder claims once per payout round; claiming moves their shares to the next round, so a claim can never repeat.
+4. **Lock, then settle.** Once backings reach the goal, or reach the minimum near the deadline, the raise is locked: no more backings, no taking back. Each backing then settles: the backer gets their share tokens, the business gets the money less a 3% protocol fee and a 0.25% relay fee (at least 1 ADA). These are the rules of our earlier crowdfunding app, Hearth, adapted for an investment raise.
+5. **Or refund.** If the minimum is not reached by the deadline, or the business cancels, every backing goes back to its backer in full. No fee.
+6. **Payouts.** The business deposits ADA per share. Each holder claims once per payout round; claiming moves their shares to the next round, so a claim can never repeat.
 
-**Pause.** The protocol owner can pause new money (create, back, deposit) through the Settings instance. A pause never blocks refunds, claims, withdrawals, cancels or agreements, so funds can always leave.
+**Relayer.** Locking, settling and refunding are open to anyone; the relayer (`just -f off-chain/Justfile relayer`) does them on its own, polling every 30 seconds. It holds no one's money, only a wallet that pays transaction fees, and every step it takes is checked in full by the contract. It refunds a missed raise 24 hours after the deadline; anyone can do it sooner from the app.
+
+**Pause.** The protocol owner can pause new money (create, back, deposit) through the Settings instance. A pause never blocks refunds, settlement, claims, cancels or agreements, so funds can always leave.
 
 The full protocol, invariants and known limits are in [`spec/cenote.md`](spec/cenote.md).
 
@@ -22,9 +25,9 @@ The full protocol, invariants and known limits are in [`spec/cenote.md`](spec/ce
 
 ```
 cenote/
-├── on-chain/     Aiken validator (validators/cenote.ak) and 73 unit tests, attacks included
-├── off-chain/    TypeScript library (MeshJS) for every action, CLI, devnet end-to-end test
-├── app/          Web app (Vite + React), any CIP-30 wallet
+├── on-chain/     Aiken validator (validators/cenote.ak) and 97 checks, attacks included
+├── off-chain/    TypeScript library (MeshJS) for every action, CLI, relayer, devnet end-to-end test
+├── app/          Web app (Vite + React), any CIP-30 wallet; e2e/ drives it in a real browser
 ├── devnet/       Yaci DevKit local chain
 ├── spec/         Protocol specification
 └── blueprint/    CIP-57 blueprint (built)
@@ -36,10 +39,10 @@ Needs `just`, Aiken v1.1.x, Node 22 and Yaci DevKit (see `AGENTS.md`).
 
 ```bash
 just build    # validators, off-chain library, web app
-just test     # Aiken tests, off-chain tests, app tests, then the devnet end-to-end test
+just test     # Aiken tests, off-chain tests, app tests, then the devnet end-to-end tests
 ```
 
-The devnet test runs the whole lifecycle against a real local chain (create, sign terms, approve, back, over-cap refused, withdraw, deposit, claim, double-claim refused, cancel, refund, pause) and checks that the ledger refuses the unauthorized attempts.
+The devnet tests run against a real local chain. The integration test covers every action (create, sign terms, approve, back, take back, lock below the minimum refused, lock, backing after the lock refused, settle with the exact amounts to the business and the fee address, deposit, claim, double claim refused, cancel, a relayer pass refunding, early refund refused, pause, refund after the deadline) and checks that the ledger refuses the unauthorized attempts. The browser test (`app/e2e`) then drives the web app in headless Chromium as a business and a backer, each with a throwaway devnet wallet, through 14 steps from creating a raise to claiming a payout.
 
 ## Run the app on preprod
 
@@ -58,14 +61,13 @@ Deployed on preprod on 2026-12-10 (`off-chain/cenote.json`, `off-chain/settings.
 
 | | |
 |---|---|
-| Cenote script address | `addr_test1wpfpeh4u325dut8gnlv79atf2tp08drn2xux8xsfn6hverstsd9jv` |
-| Cenote policy id (raise, share, payout and agreement tokens) | `521cdebc8aa8de2ce89fd9e2f56952c2f3b47351b8639a099eaecc8e` |
-| Settings policy id (contracts-library) | `34cd0857e0ca4acfd4c236c708a2a9d4ac05aa55a34db9e67b6843b3` |
-| Settings address | `addr_test1wq6v6zzhur9y4n75cgmvwz9z4822cpd22k35mw0x0d5y8vcvx6ent` |
-| Deploy transaction | `46a46e693703d4d8001c6a17dd1d64c04526c12161e583b56bf7ab7a6d8a93f0` |
-| Protocol fee | 100 bps (1%) |
+| Cenote script address | `addr_test1wpcc3nea9a9fqsmylzjnf3m2er3rnhxps7utng4hsuk3f3cc6v50n` |
+| Cenote policy id (raise, backing, share, payout and agreement tokens) | `7188cf3d2f4a904364f8a534c76ac8e239dcc187b8b9a2b7872d14c7` |
+| Deploy transaction | `5753d363f136c6661d6b9e22412e15cb4750521aa87ea7e3678e09206e530728` |
+| Protocol fee | 300 bps (3%), on settled backings |
+| Deadlines | 7 to 90 days |
 
-A smoke-test raise ran its full lifecycle on preprod (create, back, withdraw, deposit, claim); raise id `060cc048b054efd1c718764413ae1c92521b9990a0ebbfdcf2922786`.
+A smoke-test raise ran its full lifecycle on preprod: create, back, take back, back again, a relayer pass locking it, a relayer pass settling it, deposit and claim. Raise id `de51b0acfe26d661ee4ca06f28a5c3c9cb802e72bebcd58cc0c03fee`. The open raises on the page are fictional demos.
 
 To deploy your own instance, use a funded preprod wallet (`MNEMONIC` and `DEMETER_API_KEY` in `off-chain/.env.local`, `CARDANO_NETWORK=preprod` in `.env`):
 
@@ -75,7 +77,7 @@ just -f off-chain/Justfile deploy     # launches Settings; writes off-chain/ceno
 
 ## Security notes
 
-- One canonical script address with no staking part; every spend checks that exactly one Cenote input is spent, so two raises can't be satisfied by one output.
+- One canonical script address with no staking part. Single-UTxO actions check that exactly one Cenote input is spent; batch settlement and refund match each backing to its own output by position and allow no other Cenote inputs, so one output can never satisfy two checks.
 - Every action checks the exact tokens minted and the exact value and datum of each continuing output, and requires inline datums with no reference scripts.
 - A raise's identity comes from a spent seed UTxO, so it can't be faked or duplicated; queries only trust UTxOs that hold their genuine token.
 - Documents are encrypted with XChaCha20-Poly1305 under a random key. Key sealing uses X25519, with keys derived from a deterministic wallet signature, so nothing secret is stored.
@@ -87,5 +89,5 @@ Wes Clarke, Anarchologic Labs.
 
 The validators, off-chain library and CLI were written for this hackathon. Some app pieces are ported from earlier Anarchologic Labs apps, and each ported file says so at its top:
 
-- From Hearth (Cardano crowdfunding): the design system (`app/src/hearth.css`), toast notices (`app/src/toast.tsx`), wallet helpers (`app/src/wallet.ts`), and the signed-upload check with its tests (`app/server/uploadAuth.ts`, `app/server/uploadAuth.test.mjs`, `app/src/uploadMessage.ts`).
+- From Hearth (Cardano crowdfunding): the rules for minimum targets, locking, the relay fee and auto-refunds, and the relayer's pattern (`off-chain/src/relayer.ts`, `relayer-main.ts`, rewritten for Cenote; no Hearth code copied); the design system (`app/src/hearth.css`), toast notices (`app/src/toast.tsx`), wallet helpers (`app/src/wallet.ts`), and the signed-upload check with its tests (`app/server/uploadAuth.ts`, `app/server/uploadAuth.test.mjs`, `app/src/uploadMessage.ts`).
 - From Pulsewave (wallet-based chat): handling of wallets that return `signData` as a plain string, and caching the derived document key per address (`app/src/crypto.ts`).

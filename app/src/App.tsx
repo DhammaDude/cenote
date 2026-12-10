@@ -327,7 +327,12 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
       .then(async (c) => [await c.raises(), await c.backings()] as const)
       .then(async ([list, waiting]) => {
         if (!live) return;
-        setRaises(list);
+        // A cancelled raise with nothing left to refund concerns nobody: leave it out.
+        setRaises(
+          list.filter(
+            (r) => r.raise.status !== "cancelled" || waiting.some((b) => b.backing.id === r.raise.id),
+          ),
+        );
         setBackings(waiting);
         const entries = await Promise.all(
           list.map(async (r) => [r.raise.id, await getTerms(r.raise.termsHash).catch(() => null)] as const),
