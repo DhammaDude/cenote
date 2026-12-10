@@ -61,6 +61,57 @@ export type Provider = BlockfrostProvider | YaciProvider;
 
 let cached: { provider: Provider; network: NetworkInput } | null = null;
 
+const READS = new Set(["get", "fetchAddressUTxOs", "fetchUTxOs", "fetchAssetAddresses", "fetchTxInfo"]);
+const READ_TTL_MS = 5_000;
+
+/**
+ * Free provider plans rate-limit bursts (HTTP 429), and a page load reads the
+ * same addresses several times (React runs effects twice in development, and
+ * several panels ask at once). Identical reads within a few seconds share one
+ * request; a failed read is retried with a short backoff. Writes (submit,
+ * evaluate) pass straight through.
+ */
+function calm<T extends object>(provider: T): T {
+  const memo = new Map<string, { at: number; value: Promise<unknown> }>();
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+  // Reads go out one at a time with a small gap: Mesh turns a rate-limited
+  // page into an empty list rather than an error, so bursts must not happen.
+  let queue: Promise<unknown> = Promise.resolve();
+  const serial = <R,>(task: () => Promise<R>): Promise<R> => {
+    const run = queue.then(task, task);
+    queue = run.then(() => sleep(120), () => sleep(120));
+    return run;
+  };
+  return new Proxy(provider, {
+    get(target, prop, receiver) {
+      const original = Reflect.get(target, prop, receiver);
+      if (typeof prop !== "string" || !READS.has(prop) || typeof original !== "function") return original;
+      return (...args: unknown[]) => {
+        const key = `${prop}:${JSON.stringify(args)}`;
+        const hit = memo.get(key);
+        if (hit && Date.now() - hit.at < READ_TTL_MS) return hit.value;
+        const value = (async () => {
+          for (let attempt = 0; ; attempt++) {
+            try {
+              return await serial(() => (original as (...a: unknown[]) => Promise<unknown>).apply(target, args));
+            } catch (err) {
+              if (attempt >= 3) throw err;
+              await sleep(1200 * (attempt + 1));
+            }
+          }
+        })();
+        memo.set(key, { at: Date.now(), value });
+        // Never keep a failure or an empty list: it may be a rate-limited page.
+        value.then(
+          (v) => Array.isArray(v) && v.length === 0 && memo.delete(key),
+          () => memo.delete(key),
+        );
+        return value;
+      };
+    },
+  });
+}
+
 /** The provider and the network its transactions are built for. */
 export async function chain(): Promise<{ provider: Provider; network: NetworkInput }> {
   if (cached) return cached;
@@ -78,7 +129,7 @@ export async function chain(): Promise<{ provider: Provider; network: NetworkInp
       }),
     };
   } else {
-    cached = { provider: new BlockfrostProvider(providerUrl), network: deployment.network };
+    cached = { provider: calm(new BlockfrostProvider(providerUrl)), network: deployment.network };
   }
   return cached;
 }
