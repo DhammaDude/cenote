@@ -214,7 +214,24 @@ export type NewRaise = {
   docsHash: string;
   /** Where settled money goes; defaults to the wallet's change address. */
   businessAddress?: string;
+  /**
+   * Lovelace owed per share in total (a loan: principal plus scheduled interest;
+   * a capped revenue share: the cap). 0 or omitted: no total. At least the share price.
+   */
+  owedPerShare?: bigint;
 };
+
+/** Lovelace per share still to pay, or null when the raise sets no total. */
+export function remainingPerShare(raise: Raise): bigint | null {
+  if (raise.owedPerShare === 0n) return null;
+  const left = raise.owedPerShare - raise.paidPerShare;
+  return left > 0n ? left : 0n;
+}
+
+/** True once deposits have reached the total a raise owes per share. */
+export function isRepaid(raise: Raise): boolean {
+  return remainingPerShare(raise) === 0n;
+}
 
 /** The default minimum target: 75% of the goal, in whole shares, at least one. */
 export function defaultMinTarget(goal: bigint, sharePrice: bigint): bigint {
@@ -428,7 +445,12 @@ export class CenoteContract {
       raised: 0n,
       status: "open",
       rounds: 0,
+      owedPerShare: params.owedPerShare ?? 0n,
+      paidPerShare: 0n,
     };
+    if (raise.owedPerShare !== 0n && raise.owedPerShare < raise.sharePrice) {
+      throw new Error("The amount owed per share must be at least the share price");
+    }
     // The validator checks the deadline against both ends of the validity
     // range: at least the shortest duration after its end, at most the longest
     // after its start.
@@ -629,6 +651,10 @@ export class CenoteContract {
   async deposit({ utxo, raise }: RaiseUtxo, perShare: bigint): Promise<BuiltTx> {
     const round = raise.rounds;
     const totalShares = raise.raised / raise.sharePrice;
+    const left = remainingPerShare(raise);
+    if (left !== null && perShare > left) {
+      throw new Error(`Only ${left} lovelace per share is left to pay on this raise`);
+    }
     return this.builder.build(
       [
         spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.deposit(perShare) } }),
@@ -637,7 +663,10 @@ export class CenoteContract {
           redeemer: { data: mintAction.delegate() },
           assets: { [payoutName(raise.id, round)]: 1n },
         }),
-        this.raiseOutput({ ...raise, rounds: round + 1 }, lovelaceOf(utxo)),
+        this.raiseOutput(
+          { ...raise, rounds: round + 1, paidPerShare: raise.paidPerShare + perShare },
+          lovelaceOf(utxo),
+        ),
         output({
           address: this.script.address,
           value: {

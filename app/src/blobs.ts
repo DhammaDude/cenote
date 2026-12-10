@@ -1,5 +1,6 @@
 import type { Cip30Api } from "./chain";
 import { sha256Hex } from "./crypto";
+import { type Deal, dealProblem } from "./deals";
 import { buildUploadMessage, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES } from "./uploadMessage";
 import { signAgreementHash } from "./wallet";
 
@@ -56,13 +57,11 @@ export async function getBlob(hash: string): Promise<Uint8Array | null> {
 
 /** Public offering terms. Their SHA-256 is the raise's `terms_hash`. */
 export type Terms = {
-  v: 1;
+  v: 2;
   name: string;
   summary: string;
-  /** Share of revenue the business commits to pay out, in percent. */
-  revenueSharePct: number;
-  /** How often payouts are planned, in plain words. */
-  payoutSchedule: string;
+  /** What backers get back: a revenue share or a loan, with its numbers. */
+  deal: Deal;
   terms: string;
   confidentiality: string;
 };
@@ -72,7 +71,7 @@ export async function getTerms(hash: string): Promise<Terms | null> {
   if (bytes === null) return null;
   try {
     const terms = JSON.parse(new TextDecoder().decode(bytes)) as Terms;
-    return terms.v === 1 ? terms : null;
+    return terms.v === 2 && terms.deal && dealProblem(terms.deal) === null ? terms : null;
   } catch {
     return null;
   }

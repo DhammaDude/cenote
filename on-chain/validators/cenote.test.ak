@@ -122,6 +122,8 @@ fn raise(raised: Int, status: Status) -> Raise {
     raised,
     status,
     rounds: 0,
+    owed_per_share: 0,
+    paid_per_share: 0,
   }
 }
 
@@ -242,6 +244,32 @@ test create_succeeds() {
 
 test create_succeeds_with_min_target_equal_to_goal() {
   let r = Raise { ..raise(0, Open), min_target: goal }
+  run_mint(CreateRaise { seed: seed() }, create_tx(r))
+}
+
+test create_succeeds_with_amount_owed() {
+  // A loan: each share is owed its price plus 12% over the term.
+  let r = Raise { ..raise(0, Open), owed_per_share: price * 112 / 100 }
+  run_mint(CreateRaise { seed: seed() }, create_tx(r))
+}
+
+test create_succeeds_owing_exactly_the_share_price() {
+  let r = Raise { ..raise(0, Open), owed_per_share: price }
+  run_mint(CreateRaise { seed: seed() }, create_tx(r))
+}
+
+test create_fails_owing_less_than_the_share_price() fail {
+  let r = Raise { ..raise(0, Open), owed_per_share: price - 1 }
+  run_mint(CreateRaise { seed: seed() }, create_tx(r))
+}
+
+test create_fails_owing_a_negative_amount() fail {
+  let r = Raise { ..raise(0, Open), owed_per_share: -1 }
+  run_mint(CreateRaise { seed: seed() }, create_tx(r))
+}
+
+test create_fails_with_payments_already_counted() fail {
+  let r = Raise { ..raise(0, Open), paid_per_share: 1 }
   run_mint(CreateRaise { seed: seed() }, create_tx(r))
 }
 
@@ -955,7 +983,13 @@ fn deposit_tx(
     ..placeholder,
     inputs: [raise_input(r), wallet_input(business, ref(1))],
     outputs: [
-      raise_output(Raise { ..r, rounds: r.rounds + 1 }),
+      raise_output(
+        Raise {
+          ..r,
+          rounds: r.rounds + 1,
+          paid_per_share: r.paid_per_share + per_share,
+        },
+      ),
       cenote_output(
         PayoutDatum(Payout { id: id(), round, per_share }),
         amount,
@@ -1028,6 +1062,72 @@ test deposit_fails_before_any_shares_are_issued() fail {
     Deposit { per_share },
     deposit_tx(r, 0, per_share, business),
   )
+}
+
+fn owing(owed: Int, paid: Int, rounds: Int) -> Raise {
+  Raise { ..funded(), owed_per_share: owed, paid_per_share: paid, rounds }
+}
+
+test deposit_succeeds_below_the_amount_owed() {
+  let r = owing(per_share * 3, per_share, 1)
+  run_spend(
+    RaiseDatum(r),
+    Deposit { per_share },
+    deposit_tx(r, 1, per_share * settled_shares, business),
+  )
+}
+
+test deposit_succeeds_reaching_exactly_the_amount_owed() {
+  let r = owing(per_share * 2, per_share, 1)
+  run_spend(
+    RaiseDatum(r),
+    Deposit { per_share },
+    deposit_tx(r, 1, per_share * settled_shares, business),
+  )
+}
+
+test deposit_fails_past_the_amount_owed() fail {
+  let r = owing(per_share * 2 - 1, per_share, 1)
+  run_spend(
+    RaiseDatum(r),
+    Deposit { per_share },
+    deposit_tx(r, 1, per_share * settled_shares, business),
+  )
+}
+
+test deposit_fails_once_repaid() fail {
+  let r = owing(per_share * 2, per_share * 2, 2)
+  run_spend(
+    RaiseDatum(r),
+    Deposit { per_share },
+    deposit_tx(r, 2, per_share * settled_shares, business),
+  )
+}
+
+test deposit_fails_without_counting_the_payment() fail {
+  let r = owing(per_share * 3, per_share, 1)
+  let tx = deposit_tx(r, 1, per_share * settled_shares, business)
+  let tx = Transaction {
+    ..tx,
+    outputs: when tx.outputs is {
+      [_, payout_out] -> [raise_output(Raise { ..r, rounds: 2 }), payout_out]
+      _ -> fail
+    },
+  }
+  run_spend(RaiseDatum(r), Deposit { per_share }, tx)
+}
+
+test deposit_fails_without_counting_the_payment_when_uncapped() fail {
+  let r = funded()
+  let tx = deposit_tx(r, 0, per_share * settled_shares, business)
+  let tx = Transaction {
+    ..tx,
+    outputs: when tx.outputs is {
+      [_, payout_out] -> [raise_output(Raise { ..r, rounds: 1 }), payout_out]
+      _ -> fail
+    },
+  }
+  run_spend(RaiseDatum(r), Deposit { per_share }, tx)
 }
 
 // --------------------------------- payouts -----------------------------------

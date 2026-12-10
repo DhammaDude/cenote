@@ -45,6 +45,8 @@ const RAISE: Raise = {
   raised: 30_000_000n,
   status: "open",
   rounds: 0,
+  owedPerShare: 0n,
+  paidPerShare: 0n,
 };
 
 const cbor = (data: Parameters<typeof serializeData>[0]) => serializeData(data, "Mesh");
@@ -67,7 +69,7 @@ describe("Cenote codec", () => {
   });
 
   it.each(["open", "funded", "cancelled"] as const)("round-trips a %s raise", (status) => {
-    const raise = { ...RAISE, status, rounds: 2 };
+    const raise = { ...RAISE, status, rounds: 2, owedPerShare: 12_000_000n, paidPerShare: 3_000_000n };
     expect(decodeDatum(cbor(raiseDatum(raise)))).toEqual({ kind: "raise", raise });
   });
 

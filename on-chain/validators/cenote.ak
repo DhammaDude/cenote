@@ -287,6 +287,9 @@ fn create_raise(
     raise.raised == 0,
     raise.status == Open,
     raise.rounds == 0,
+    // Nothing owed, or at least the share price back.
+    raise.owed_per_share == 0 || raise.owed_per_share >= raise.share_price,
+    raise.paid_per_share == 0,
     // Open for between min_duration and max_duration from now.
     raise.deadline - upper_bound(tx.validity_range) >= min_duration,
     raise.deadline - lower_bound(tx.validity_range) <= max_duration,
@@ -491,7 +494,13 @@ fn deposit(
     total_shares > 0,
     per_share > 0,
     signed_by(tx, raise.business),
-    continuing_raise(raise_out) == Raise { ..raise, rounds: round + 1 },
+    // Never more than the stated total, once one is set.
+    raise.owed_per_share == 0 || raise.paid_per_share + per_share <= raise.owed_per_share,
+    continuing_raise(raise_out) == Raise {
+      ..raise,
+      rounds: round + 1,
+      paid_per_share: raise.paid_per_share + per_share,
+    },
     raise_out.value == own_input.output.value,
     payout == Payout { id: raise.id, round, per_share },
     holds_only(payout_out.value, policy, payout_name(raise.id, round)),

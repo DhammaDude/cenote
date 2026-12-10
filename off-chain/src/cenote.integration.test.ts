@@ -8,6 +8,7 @@ import {
   type CenoteContract,
   CenoteContract as Contract,
   hasBundledBlueprint,
+  isRepaid,
   settlementFees,
 } from "./contract.js";
 import { resolveNetwork, waitForTx, waitUntil } from "./node.js";
@@ -158,6 +159,8 @@ const sha = (byte: string) => byte.repeat(32);
       minTarget: 20n * ADA,
       sharePrice: 10n * ADA,
       deadline: now + 30 * 60_000,
+      // A loan: each 10 ADA share is owed 11 ADA in total.
+      owedPerShare: 11n * ADA,
       termsHash: sha("11"),
       docsHash: sha("22"),
     });
@@ -232,6 +235,15 @@ const sha = (byte: string) => byte.repeat(32);
     // The rolled share cannot claim round 0 again.
     const [again] = await bak.payouts(id);
     await fails(() => bak.claim(again!, 1n));
+
+    // The raise counts what it has paid and stops at what it owes.
+    expect((await raiseOf(biz, id)).raise.paidPerShare).toBe(ADA);
+    await fails(async () => biz.deposit(await raiseOf(biz, id), 10n * ADA + 1n));
+    await submit(await biz.deposit(await raiseOf(biz, id), 10n * ADA), business.address);
+    const repaid = (await raiseOf(biz, id)).raise;
+    expect(repaid.paidPerShare).toBe(11n * ADA);
+    expect(isRepaid(repaid)).toBe(true);
+    await fails(async () => biz.deposit(await raiseOf(biz, id), 1n));
 
     // Backer closes the agreement.
     await submit(await bak.closeAgreement((await bak.agreements(id))[0]!), backer.address);

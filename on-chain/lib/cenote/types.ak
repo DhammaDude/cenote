@@ -42,6 +42,14 @@ pub type Raise {
   status: Status,
   /// Payout rounds deposited so far.
   rounds: Int,
+  /// Lovelace the terms say each share is owed in total (a loan: principal
+  /// plus scheduled interest; a capped revenue share: the cap). 0 means no
+  /// total is set (an uncapped revenue share). Fixed at creation.
+  owed_per_share: Int,
+  /// Lovelace deposited per share so far, over all rounds. A raise with
+  ///  is repaid once this reaches it; deposits never take
+  /// it past.
+  paid_per_share: Int,
 }
 
 /// One backer's backing of a raise: its own UTxO, holding the backed lovelace

@@ -198,6 +198,9 @@ async function listRaises(): Promise<void> {
         `(min ${ada(raise.minTarget)}, goal ${ada(raise.goal)}) ADA, ` +
         `share ${ada(raise.sharePrice)} ADA, deadline ${new Date(raise.deadline).toISOString()}, ` +
         `rounds ${raise.rounds}`,
+        raise.owedPerShare > 0n
+          ? `paid ${raise.paidPerShare} of ${raise.owedPerShare} lovelace per share`
+          : `paid ${raise.paidPerShare} lovelace per share`,
     );
   }
 }
@@ -236,7 +239,9 @@ async function main(): Promise<void> {
     case "raises":
       return listRaises();
     case "create": {
-      need(3, "create <goalAda> <sharePriceAda> <minutes> [minTargetAda] [terms text]");
+      need(3, "create <goalAda> <sharePriceAda> <minutes> [minTargetAda] [terms text] [--owed=<adaPerShare>]");
+      const owedFlag = args.find((a) => a.startsWith("--owed="));
+      if (owedFlag) args.splice(args.indexOf(owedFlag), 1);
       const { contract, provider, wallet } = await connect();
       const address = await wallet.getChangeAddress();
       await topupOnDevnet(provider, address, "10000");
@@ -249,6 +254,7 @@ async function main(): Promise<void> {
         deadline: Date.now() + Number(args[2]) * 60_000,
         termsHash: bytesToHex(sha256(utf8ToBytes(terms))),
         docsHash: bytesToHex(sha256(utf8ToBytes(""))),
+        ...(owedFlag ? { owedPerShare: toLovelace(owedFlag.slice("--owed=".length)) } : {}),
       });
       console.log(`Raise ${id} created: ${await submit(built, provider, address)}`);
       return;

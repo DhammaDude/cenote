@@ -33,6 +33,8 @@ function raise(id: string, status: Status): RaiseUtxo {
     raised: 0n,
     status,
     rounds: 0,
+    owedPerShare: 0n,
+    paidPerShare: 0n,
   };
   return { utxo: utxo(), raise: r };
 }

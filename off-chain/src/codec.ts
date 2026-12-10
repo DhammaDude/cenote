@@ -33,6 +33,10 @@ export type Raise = {
   raised: bigint;
   status: Status;
   rounds: number;
+  /** Lovelace owed per share in total (loan or capped revenue share); 0 = no total set. */
+  owedPerShare: bigint;
+  /** Lovelace deposited per share so far, over all rounds. */
+  paidPerShare: bigint;
 };
 
 export type Payout = { id: string; round: number; perShare: bigint };
@@ -101,6 +105,8 @@ export function raiseDatum(r: Raise): Data {
       r.raised,
       mConStr(statusIndex[r.status], []),
       r.rounds,
+      r.owedPerShare,
+      r.paidPerShare,
     ]),
   ]);
 }
@@ -160,7 +166,7 @@ export function decodeDatum(cbor: string, network: 0 | 1 = 0): CenoteDatum {
   const [inner] = constr(json, 1);
   switch (indexOf(json)) {
     case 0: {
-      const f = constr(inner, 12);
+      const f = constr(inner, 14);
       const status = statusByIndex[indexOf(f[10])];
       if (status === undefined) throw new Error("bad status");
       return {
@@ -178,6 +184,8 @@ export function decodeDatum(cbor: string, network: 0 | 1 = 0): CenoteDatum {
           raised: int(f[9]),
           status,
           rounds: Number(int(f[11])),
+          owedPerShare: int(f[12]),
+          paidPerShare: int(f[13]),
         },
       };
     }
