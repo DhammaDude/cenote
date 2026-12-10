@@ -13,13 +13,49 @@
 // settled (the relayer's steps, here done from the page); business deposits a
 // payout; backer decrypts the document and claims, and cannot claim twice.
 // Run through app/e2e/run.sh (which deploys and serves the app first).
+import { deflateSync } from "node:zlib";
 import { chromium } from "playwright";
 
 const APP = process.env.APP_URL ?? "http://127.0.0.1:5174";
 const TX_MS = 360_000; // the app itself gives a transaction up to 6 minutes
 const NAME = `E2E Bakery ${Date.now().toString(36)}`;
 const SECRET = `E2E FINANCIALS ${Math.random().toString(36).slice(2)}`;
-const EXPECTED_STEPS = 15;
+const LOCATION = "E2E Town, Testland";
+
+/** A small solid-colour PNG, built here so the test needs no image files. */
+function png(w, h, [r, g, b]) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const x of buf) c = crcTable[(c ^ x) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const body = Buffer.concat([Buffer.from(type), data]);
+    const sum = Buffer.alloc(4);
+    sum.writeUInt32BE(crc(body));
+    return Buffer.concat([len, body, sum]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr.set([8, 2, 0, 0, 0], 8);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(w * 3).fill(Buffer.from([r, g, b]))]);
+  const raw = Buffer.concat(Array.from({ length: h }, () => row));
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    chunk("IHDR", ihdr),
+    chunk("IDAT", deflateSync(raw)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+const EXPECTED_STEPS = 16;
 
 let pass = 0;
 let fail = 0;
@@ -133,11 +169,29 @@ try {
     // 10 ADA a share at 10% simple for a year: 11 ADA owed per share.
     await biz.getByText("is owed 11 ADA in total").waitFor({ timeout: 10_000 });
     await field("Offering terms").fill("Test terms: 5% of revenue, quarterly.");
-    await biz
-      .locator('input[type="file"]')
-      .setInputFiles({ name: "financials.txt", mimeType: "text/plain", buffer: Buffer.from(SECRET) });
+    // The public showcase: a logo, a cover, a location and a link.
+    const fileInput = (label) => biz.locator("label.form-group", { hasText: label }).locator('input[type="file"]');
+    await fileInput("Logo").setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: png(64, 64, [46, 196, 255]) });
+    await fileInput("Cover photo").setInputFiles({ name: "cover.png", mimeType: "image/png", buffer: png(320, 120, [123, 47, 190]) });
+    await field("Location").fill(LOCATION);
+    await field("Website").fill("https://example.com");
+    await fileInput("Financial documents").setInputFiles({
+      name: "financials.txt",
+      mimeType: "text/plain",
+      buffer: Buffer.from(SECRET),
+    });
     await tx(biz, "Encrypt, upload and create the raise", "Create raise");
     await biz.getByRole("heading", { name: NAME }).waitFor({ timeout: 60_000 });
+  });
+
+  await step("backer sees the business's showcase: logo, cover, location and link", async () => {
+    await openRaise(backer);
+    await backer.getByText(LOCATION).first().waitFor({ timeout: 30_000 });
+    await backer.locator(".showcase img.logo").waitFor({ timeout: 30_000 });
+    const cover = await backer.locator(".showcase__cover").getAttribute("style");
+    if (!cover || !cover.includes("blob:")) throw new Error("the cover picture did not load");
+    const href = await backer.locator(".social-link", { hasText: "Website" }).getAttribute("href");
+    if (href !== "https://example.com") throw new Error(`website link is ${href}`);
   });
 
   await step("backer reads the public terms from the store", async () => {

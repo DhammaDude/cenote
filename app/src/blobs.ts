@@ -1,6 +1,7 @@
 import type { Cip30Api } from "./chain";
 import { sha256Hex } from "./crypto";
 import { type Deal, dealProblem } from "./deals";
+import { type Profile, profileProblem } from "./profile";
 import { buildUploadMessage, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES } from "./uploadMessage";
 import { signAgreementHash } from "./wallet";
 
@@ -10,7 +11,7 @@ import { signAgreementHash } from "./wallet";
 
 export type UploadSigner = Cip30Api;
 
-export type UploadFile = { bytes: Uint8Array; type: "application/json" };
+export type UploadFile = { bytes: Uint8Array; type: "application/json" | "image/png" | "image/jpeg" | "image/webp" | "image/gif" };
 
 /**
  * Upload files in one signed batch: the wallet signs the files' fingerprints
@@ -18,7 +19,7 @@ export type UploadFile = { bytes: Uint8Array; type: "application/json" };
  * store checks that signature before keeping anything. Returns their hashes.
  */
 export async function putBlobs(api: UploadSigner, files: UploadFile[]): Promise<string[]> {
-  if (files.length === 0 || files.length > UPLOAD_MAX_FILES) throw new Error("Upload 1 to 5 files at a time");
+  if (files.length === 0 || files.length > UPLOAD_MAX_FILES) throw new Error();
   for (const f of files) if (f.bytes.length > UPLOAD_MAX_BYTES) throw new Error("A file is larger than 4 MB");
   const hashes = files.map((f) => sha256Hex(f.bytes));
   const address = await api.getChangeAddress();
@@ -64,6 +65,8 @@ export type Terms = {
   deal: Deal;
   terms: string;
   confidentiality: string;
+  /** Optional public showcase: logo, cover, gallery, about text and links. */
+  profile?: Profile;
 };
 
 export async function getTerms(hash: string): Promise<Terms | null> {
@@ -71,7 +74,10 @@ export async function getTerms(hash: string): Promise<Terms | null> {
   if (bytes === null) return null;
   try {
     const terms = JSON.parse(new TextDecoder().decode(bytes)) as Terms;
-    return terms.v === 2 && terms.deal && dealProblem(terms.deal) === null ? terms : null;
+    if (terms.v !== 2 || !terms.deal || dealProblem(terms.deal) !== null) return null;
+    // A malformed showcase is dropped, never shown: the terms themselves still stand.
+    if (terms.profile !== undefined && profileProblem(terms.profile) !== null) delete terms.profile;
+    return terms;
   } catch {
     return null;
   }

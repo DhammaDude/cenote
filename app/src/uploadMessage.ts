@@ -4,7 +4,7 @@
 // Keep this file free of server-only imports so it stays small in the browser bundle.
 
 /** Most files in one signed upload batch. */
-export const UPLOAD_MAX_FILES = 5;
+export const UPLOAD_MAX_FILES = 7; // Cenote: documents, terms, logo, cover and up to 3 gallery pictures, under one signature.
 
 /**
  * Largest single file. Vercel serverless functions reject request bodies over 4.5 MB, so the old

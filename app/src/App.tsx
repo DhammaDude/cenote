@@ -14,9 +14,9 @@ import {
   remainingPerShare,
   settlementFees,
 } from "cenote-off-chain";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 
-import { getBlob, getTerms, putBlobs, termsFile, type Terms } from "./blobs";
+import { getBlob, getTerms, putBlobs, termsFile, type Terms, type UploadFile } from "./blobs";
 import {
   chain,
   chainNow,
@@ -42,8 +42,31 @@ import {
   REPAYMENT_LABEL,
   standing,
 } from "./deals";
-import { decryptDocument, deriveKeyPair, encryptDocument, type KeyPair, open, parseBundle, seal } from "./crypto";
+import {
+  decryptDocument,
+  deriveKeyPair,
+  encryptDocument,
+  type KeyPair,
+  open,
+  parseBundle,
+  seal,
+  sha256Hex,
+} from "./crypto";
 import { ada, lovelace, short, timeLeft } from "./format";
+import { prepareImage, useBlobImage } from "./images";
+import {
+  ABOUT_MAX,
+  GALLERY_MAX,
+  imageType,
+  initials,
+  LINK_KINDS,
+  LINK_LABEL,
+  type LinkKind,
+  linkProblem,
+  LOCATION_MAX,
+  type Profile,
+  profileProblem,
+} from "./profile";
 import { useToast } from "./toast";
 import { Ripples } from "./Ripples";
 
@@ -446,16 +469,22 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
           const { backed } = money(raise, backings);
           return (
             <button type="button" key={raise.id} className="card raise-card" onClick={() => props.onOpen(raise.id)}>
-              <span className="campaign-summary__top">
-                <span className="campaign-summary__title">{t?.name ?? `Raise ${short(raise.id)}`}</span>
-                <span className={`badge badge--${status.badge}`}>{status.label}</span>
-              </span>
-              <span className="muted">{t?.summary ?? "Terms not published in this store"}</span>
-              <Progress backed={backed} raise={raise} thin />
-              <span className="campaign-summary__meta mono">
-                {ada(backed)} / {ada(raise.goal)} ADA · {ada(raise.sharePrice)} per share
-                {raise.status === "open" ? ` · ${timeLeft(raise.deadline, now)}` : ""}
-                {t ? ` · ${dealKind(t.deal)}` : ""}
+              <Cover hash={t?.profile?.cover} className="raise-card__cover">
+                <Logo hash={t?.profile?.logo} name={t?.name ?? raise.id} size="sm" />
+              </Cover>
+              <span className="raise-card__body">
+                <span className="campaign-summary__top">
+                  <span className="campaign-summary__title">{t?.name ?? `Raise ${short(raise.id)}`}</span>
+                  <span className={`badge badge--${status.badge}`}>{status.label}</span>
+                </span>
+                {t?.profile?.location && <span className="raise-card__location">{t.profile.location}</span>}
+                <span className="muted">{t?.summary ?? "Terms not published in this store"}</span>
+                <Progress backed={backed} raise={raise} thin />
+                <span className="campaign-summary__meta mono">
+                  {ada(backed)} / {ada(raise.goal)} ADA · {ada(raise.sharePrice)} per share
+                  {raise.status === "open" ? ` · ${timeLeft(raise.deadline, now)}` : ""}
+                  {t ? ` · ${dealKind(t.deal)}` : ""}
+                </span>
               </span>
             </button>
           );
@@ -617,12 +646,20 @@ function RaisePage(props: {
   return (
     <>
       {back}
-      <section className="card stack">
-        <div className="campaign-summary__top">
-          <h1 style={{ margin: 0 }}>{t?.name ?? `Raise ${short(r.id)}`}</h1>
-          <span className={`badge badge--${status.badge}`}>{status.label}</span>
+      <section className="card stack showcase">
+        <Cover hash={t?.profile?.cover} className="showcase__cover" />
+        <div className="showcase__head">
+          <Logo hash={t?.profile?.logo} name={t?.name ?? r.id} size="lg" />
+          <div className="showcase__title">
+            <div className="campaign-summary__top">
+              <h1 style={{ margin: 0 }}>{t?.name ?? `Raise ${short(r.id)}`}</h1>
+              <span className={`badge badge--${status.badge}`}>{status.label}</span>
+            </div>
+            {t?.profile?.location && <p className="showcase__location">{t.profile.location}</p>}
+          </div>
         </div>
-        {t?.summary && <p className="muted">{t.summary}</p>}
+        {t?.summary && <p className="showcase__summary">{t.summary}</p>}
+        {t?.profile?.links && t.profile.links.length > 0 && <Links links={t.profile.links} />}
         <Progress backed={backed} raise={r} />
         <p className="muted">{stage}</p>
         <div className="stat-grid">
@@ -640,6 +677,8 @@ function RaisePage(props: {
           Raise {r.id} · deadline {new Date(r.deadline).toLocaleString()}
         </p>
       </section>
+
+      {t?.profile && (t.profile.about || (t.profile.gallery?.length ?? 0) > 0) && <About profile={t.profile} />}
 
       {t && (
         <details className="card">
@@ -921,6 +960,107 @@ function RepaymentCard({ raise, deal, now }: { raise: Raise; deal: Deal; now: nu
 }
 
 /** Backed money against the goal, with a mark at the minimum target. */
+// ------------------------------- showcase ------------------------------------
+
+/** The business's logo, or its initials on a tinted disc when it has none. */
+function Logo({ hash, name, size }: { hash?: string; name: string; size: "sm" | "lg" }) {
+  const url = useBlobImage(hash);
+  return url ? (
+    <img className={`logo logo--${size}`} src={url} alt="" />
+  ) : (
+    <span className={`logo logo--${size} logo--initials`} aria-hidden="true">
+      {initials(name)}
+    </span>
+  );
+}
+
+/** A cover picture as a background, or the water gradient when there is none. */
+function Cover({ hash, className, children }: { hash?: string; className: string; children?: ReactNode }) {
+  const url = useBlobImage(hash);
+  return (
+    <span
+      className={`${className}${url ? "" : ` ${className}--empty`}`}
+      style={url ? { backgroundImage: `url(${url})` } : undefined}
+    >
+      {children}
+    </span>
+  );
+}
+
+function Links({ links }: { links: { kind: LinkKind; url: string }[] }) {
+  return (
+    <div className="social-links">
+      {links.map((l) => (
+        <a key={l.kind} className="social-link" href={l.url} target="_blank" rel="noopener noreferrer nofollow">
+          <span className="social-link__mark" aria-hidden="true">
+            {LINK_MARK[l.kind]}
+          </span>
+          {LINK_LABEL[l.kind]}
+        </a>
+      ))}
+    </div>
+  );
+}
+
+const LINK_MARK: Record<LinkKind, string> = {
+  website: "www",
+  instagram: "IG",
+  x: "X",
+  facebook: "f",
+  linkedin: "in",
+  youtube: "YT",
+  tiktok: "TT",
+};
+
+function About({ profile }: { profile: Profile }) {
+  const [zoom, setZoom] = useState<string | null>(null);
+  useEffect(() => {
+    if (!zoom) return;
+    const close = (e: KeyboardEvent) => e.key === "Escape" && setZoom(null);
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [zoom]);
+  return (
+    <section className="card stack">
+      <h2 style={{ margin: 0 }}>About the business</h2>
+      {profile.about && <p className="pre">{profile.about}</p>}
+      {profile.gallery && profile.gallery.length > 0 && (
+        <div className="gallery">
+          {profile.gallery.map((h) => (
+            <GalleryItem key={h} hash={h} onOpen={setZoom} />
+          ))}
+        </div>
+      )}
+      {zoom && (
+        <button type="button" className="lightbox" onClick={() => setZoom(null)} aria-label="Close picture">
+          <img src={zoom} alt="" />
+        </button>
+      )}
+    </section>
+  );
+}
+
+function GalleryItem({ hash, onOpen }: { hash: string; onOpen: (url: string) => void }) {
+  const url = useBlobImage(hash);
+  return (
+    <button type="button" className="gallery__item" disabled={!url} onClick={() => url && onOpen(url)}>
+      {url ? <img src={url} alt="" loading="lazy" /> : <span className="spinner" aria-hidden="true" />}
+    </button>
+  );
+}
+
+/** A small preview of a picture picked in the form, before it is uploaded. */
+function PickedPreview({ file, round }: { file: File | null; round?: boolean }) {
+  const [url, setUrl] = useState<string | null>(null);
+  useEffect(() => {
+    if (!file) return setUrl(null);
+    const u = URL.createObjectURL(file);
+    setUrl(u);
+    return () => URL.revokeObjectURL(u);
+  }, [file]);
+  return url ? <img className={`picked${round ? " picked--round" : ""}`} src={url} alt="" /> : null;
+}
+
 function Progress({ backed, raise, thin }: { backed: bigint; raise: Raise; thin?: boolean }) {
   return (
     <span className={`progress-track${thin ? " progress-track--thin" : ""}`}>
@@ -978,6 +1118,15 @@ function CreateRaise(props: {
     days: String(DEFAULT_DAYS),
   });
   const [file, setFile] = useState<File | null>(null);
+  const [logo, setLogo] = useState<File | null>(null);
+  const [cover, setCover] = useState<File | null>(null);
+  const [gallery, setGallery] = useState<File[]>([]);
+  const [about, setAbout] = useState("");
+  const [location, setLocation] = useState("");
+  const [links, setLinks] = useState<Record<LinkKind, string>>(
+    Object.fromEntries(LINK_KINDS.map((k) => [k, ""])) as Record<LinkKind, string>,
+  );
+  const linkIssue = LINK_KINDS.map((k) => (links[k].trim() ? linkProblem(k, links[k].trim()) : null)).find(Boolean) ?? null;
   const durations = props.session.contract.durations;
   const minHint = (() => {
     try {
@@ -1057,6 +1206,34 @@ function CreateRaise(props: {
         // The encrypted bundle is hex inside JSON (about twice the size) and the store takes 4 MB.
         if (bytes.length > 1_900_000) throw new Error("The document must be under 1.9 MB");
         const { bundle } = encryptDocument({ name: file.name, type: file.type, bytes }, ownKeys);
+
+        // The public showcase: pictures are resized (which also drops camera metadata) and referenced by hash.
+        if (linkIssue) throw new Error(linkIssue);
+        if (gallery.length > GALLERY_MAX) throw new Error(`Pick up to ${GALLERY_MAX} gallery pictures`);
+        const pictures: UploadFile[] = [];
+        const picture = async (f: File | null, side: number, keepAlpha = false) => {
+          if (!f) return undefined;
+          const bytes = await prepareImage(f, side, keepAlpha);
+          const type = imageType(bytes);
+          if (!type) throw new Error(`${f.name}: this picture could not be prepared`);
+          pictures.push({ bytes, type });
+          return sha256Hex(bytes);
+        };
+        const profile: Profile = {};
+        const logoHash = await picture(logo, 512, true);
+        const coverHash = await picture(cover, 1600);
+        const galleryHashes: string[] = [];
+        for (const g of gallery) galleryHashes.push((await picture(g, 1600))!);
+        if (logoHash) profile.logo = logoHash;
+        if (coverHash) profile.cover = coverHash;
+        if (galleryHashes.length) profile.gallery = galleryHashes;
+        if (about.trim()) profile.about = about.trim();
+        if (location.trim()) profile.location = location.trim();
+        const linkList = LINK_KINDS.filter((k) => links[k].trim()).map((k) => ({ kind: k, url: links[k].trim() }));
+        if (linkList.length) profile.links = linkList;
+        const showcaseIssue = profileProblem(profile);
+        if (showcaseIssue) throw new Error(showcaseIssue);
+
         const terms = termsFile({
           v: 2,
           name: form.name.trim(),
@@ -1064,9 +1241,12 @@ function CreateRaise(props: {
           deal,
           terms: form.terms.trim(),
           confidentiality: form.confidentiality.trim(),
+          ...(Object.keys(profile).length ? { profile } : {}),
         });
-        // One wallet signature covers both uploads.
-        const [docsHash, termsHash] = await putBlobs(props.session.api, [{ bytes: bundle, type: "application/json" }, terms]);
+        // One wallet signature covers every upload: documents, pictures, then the terms that name them.
+        const hashes = await putBlobs(props.session.api, [{ bytes: bundle, type: "application/json" }, ...pictures, terms]);
+        const docsHash = hashes[0];
+        const termsHash = hashes[hashes.length - 1];
         const deadline = (await chainNow()) + ms;
         const { built, id } = await props.session.contract.createRaise({
           goal,
@@ -1169,6 +1349,61 @@ function CreateRaise(props: {
           once they reach it. Payments are counted from the raise deadline. Repayment: {REPAYMENT_LABEL[form.dealType]}.
         </p>
       )}
+      <h2 style={{ margin: "0.5rem 0 0" }}>Showcase (public)</h2>
+      <p className="muted" style={{ fontSize: "0.82rem" }}>
+        Optional, and worth it: a logo, a cover photo, a few pictures and your links make the raise page yours. Everything
+        here is public and is fixed by the terms hash on chain once the raise is created. Pictures are resized in this
+        browser, which also removes hidden data such as a photo's location. Keep phone numbers and home addresses out of
+        it; put them in the private documents instead.
+      </p>
+      <div className="form-grid">
+        <label className="form-group">
+          Logo (square works best)
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => setLogo(e.target.files?.[0] ?? null)} />
+          <PickedPreview file={logo} round />
+        </label>
+        <label className="form-group">
+          Cover photo (wide)
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onChange={(e) => setCover(e.target.files?.[0] ?? null)} />
+          <PickedPreview file={cover} />
+        </label>
+        <label className="form-group">
+          Gallery (up to {GALLERY_MAX} pictures)
+          <input
+            type="file"
+            multiple
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            onChange={(e) => setGallery(Array.from(e.target.files ?? []).slice(0, GALLERY_MAX))}
+          />
+          <span className="picked-row">
+            {gallery.map((g) => (
+              <PickedPreview key={g.name + g.size} file={g} />
+            ))}
+          </span>
+        </label>
+        <label className="form-group">
+          Location (city and region)
+          <input value={location} onChange={(e) => setLocation(e.target.value)} maxLength={LOCATION_MAX} />
+        </label>
+      </div>
+      <label className="form-group">
+        About the business
+        <textarea value={about} onChange={(e) => setAbout(e.target.value)} rows={4} maxLength={ABOUT_MAX} />
+      </label>
+      <div className="form-grid">
+        {LINK_KINDS.map((k) => (
+          <label key={k} className="form-group">
+            {LINK_LABEL[k]}
+            <input
+              value={links[k]}
+              onChange={(e) => setLinks({ ...links, [k]: e.target.value })}
+              placeholder={k === "website" ? "https://" : `https://${k === "x" ? "x" : k}.com/...`}
+              inputMode="url"
+            />
+          </label>
+        ))}
+      </div>
+      {linkIssue && <p className="error">{linkIssue}</p>}
       <label className="form-group">
         Offering terms (public)
         <textarea value={form.terms} onChange={set("terms")} rows={6} />

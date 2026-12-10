@@ -165,12 +165,13 @@ test('a bad fingerprint list is refused', async () => {
   assert.equal(res.status, 400);
 });
 
-test('parseHashList accepts 1 to 5 sha256 hex values and nothing else', () => {
+test('parseHashList accepts 1 to 7 sha256 hex values and nothing else', () => {
   const h = (n) => String(n).repeat(64).slice(0, 64);
   assert.deepEqual(parseHashList(h(1)), [h(1)]);
   assert.equal(parseHashList(undefined), null);
   assert.equal(parseHashList(''), null);
-  assert.equal(parseHashList([1, 2, 3, 4, 5, 6].map(h).join(',')), null);
+  assert.equal(parseHashList([1, 2, 3, 4, 5, 6, 7].map(h).join(',')).length, 7);
+  assert.equal(parseHashList([1, 2, 3, 4, 5, 6, 7, 8].map(h).join(',')), null);
   assert.equal(parseHashList(h(1) + ',zz'), null);
   assert.deepEqual(parseHashList(h(1).toUpperCase()), [h(1)]);
 });
