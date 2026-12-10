@@ -1,7 +1,6 @@
 import type { Cip30Api } from "./chain";
 import { sha256Hex } from "./crypto";
-import { type Deal, dealProblem } from "./deals";
-import { type Profile, profileProblem } from "./profile";
+import { parseTerms, type Terms } from "./terms";
 import { buildUploadMessage, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES } from "./uploadMessage";
 import { signAgreementHash } from "./wallet";
 
@@ -56,31 +55,11 @@ export async function getBlob(hash: string): Promise<Uint8Array | null> {
   return bytes;
 }
 
-/** Public offering terms. Their SHA-256 is the raise's `terms_hash`. */
-export type Terms = {
-  v: 2;
-  name: string;
-  summary: string;
-  /** What backers get back: a revenue share or a loan, with its numbers. */
-  deal: Deal;
-  terms: string;
-  confidentiality: string;
-  /** Optional public showcase: logo, cover, gallery, about text and links. */
-  profile?: Profile;
-};
+export type { Terms } from "./terms";
 
 export async function getTerms(hash: string): Promise<Terms | null> {
   const bytes = await getBlob(hash);
-  if (bytes === null) return null;
-  try {
-    const terms = JSON.parse(new TextDecoder().decode(bytes)) as Terms;
-    if (terms.v !== 2 || !terms.deal || dealProblem(terms.deal) !== null) return null;
-    // A malformed showcase is dropped, never shown: the terms themselves still stand.
-    if (terms.profile !== undefined && profileProblem(terms.profile) !== null) delete terms.profile;
-    return terms;
-  } catch {
-    return null;
-  }
+  return bytes === null ? null : parseTerms(bytes);
 }
 
 export const termsFile = (terms: Terms): UploadFile => ({

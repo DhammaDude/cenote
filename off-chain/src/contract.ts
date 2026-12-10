@@ -651,6 +651,18 @@ export class CenoteContract {
   async deposit({ utxo, raise }: RaiseUtxo, perShare: bigint): Promise<BuiltTx> {
     const round = raise.rounds;
     const totalShares = raise.raised / raise.sharePrice;
+    if (raise.status !== "funded") throw new Error("Only a locked (funded) raise takes payouts");
+    if (totalShares === 0n) throw new Error("No shares have been issued yet: settle the backings first");
+    if (perShare <= 0n) throw new Error("The payout must be more than 0 per share");
+    // A backing settled after this deposit gets shares of the next round, so it would
+    // never receive this payment, while the raise would still count it as paid per share.
+    // The contract cannot see unsettled backings; refuse here until they have settled.
+    const waiting = await this.backings(raise.id);
+    if (waiting.length > 0) {
+      throw new Error(
+        `${waiting.length} backing(s) of this raise are still waiting to settle; settle them before depositing`,
+      );
+    }
     const left = remainingPerShare(raise);
     if (left !== null && perShare > left) {
       throw new Error(`Only ${left} lovelace per share is left to pay on this raise`);

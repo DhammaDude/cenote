@@ -60,6 +60,15 @@ const ppb = (pct: number) => BigInt(Math.round(pct * 10_000_000));
 
 /** Why a deal cannot be used, or null when it is complete and consistent. */
 export function dealProblem(deal: Deal): string | null {
+  // Terms are JSON anyone can publish: check the shape, not only the numbers.
+  if (typeof deal !== "object" || deal === null) return "The deal is malformed";
+  if (deal.kind !== "revenue" && deal.kind !== "loan") return "Unknown deal type";
+  if (typeof deal.frequency !== "string" || !Object.hasOwn(MONTHS, deal.frequency)) {
+    return "Unknown payment frequency";
+  }
+  if (deal.kind === "loan" && (typeof deal.repayment !== "string" || !Object.hasOwn(REPAYMENT_LABEL, deal.repayment))) {
+    return "Unknown repayment type";
+  }
   if (deal.kind === "revenue") {
     if (!Number.isFinite(deal.revenueSharePct) || deal.revenueSharePct <= 0 || deal.revenueSharePct > 100) {
       return "The revenue share must be more than 0% and at most 100%";

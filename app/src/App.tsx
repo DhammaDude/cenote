@@ -17,6 +17,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 
 import { getBlob, getTerms, putBlobs, termsFile, type Terms, type UploadFile } from "./blobs";
+import { TERMS_LIMITS, termsProblem } from "./terms";
 import {
   chain,
   chainNow,
@@ -622,7 +623,7 @@ function RaisePage(props: {
       const url = URL.createObjectURL(new Blob([new Uint8Array(plain)], { type: doc.type }));
       const a = document.createElement("a");
       a.href = url;
-      a.download = doc.name;
+      a.download = safeDownloadName(doc.name);
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (err) {
@@ -855,7 +856,13 @@ function RaisePage(props: {
           {r.status === "funded" && r.raised > 0n && remainingPerShare(r) === 0n && (
             <p className="muted">Your deposits have reached the total this raise owes per share. Nothing more is due.</p>
           )}
-          {r.status === "funded" && r.raised > 0n && remainingPerShare(r) !== 0n && (
+          {r.status === "funded" && r.raised > 0n && remainingPerShare(r) !== 0n && pending > 0n && (
+            <p className="muted">
+              {state.backings.length} backing(s) are still settling into shares. Deposit once they have settled, so every
+              share receives the payment. The relayer settles them, or use "Settle backings now" above.
+            </p>
+          )}
+          {r.status === "funded" && r.raised > 0n && remainingPerShare(r) !== 0n && pending === 0n && (
             <div className="btn-row">
               <input value={perShare} onChange={(e) => setPerShare(e.target.value)} style={{ width: "7rem" }} aria-label="ADA per share" />
               <span className="muted">
@@ -876,7 +883,7 @@ function RaisePage(props: {
           <h3 style={{ margin: "0.5rem 0 0" }}>Document requests</h3>
           {requests.length === 0 && <p className="muted">No pending requests.</p>}
           {requests.map((a) => (
-            <div key={a.agreement.backer} className="request-row">
+            <div key={`${a.utxo.input.txHash}#${a.utxo.input.outputIndex}`} className="request-row">
               <span className="mono">{short(a.agreement.backer, 8)}</span>
               <button type="button" className="primary" disabled={props.busy} onClick={() => approve(a)}>
                 Approve and share key
@@ -959,7 +966,16 @@ function RepaymentCard({ raise, deal, now }: { raise: Raise; deal: Deal; now: nu
   );
 }
 
-/** Backed money against the goal, with a mark at the minimum target. */
+/**
+ * The name a decrypted document is saved under. The business chose it, so keep
+ * only the last path part, drop control characters and cap the length.
+ */
+function safeDownloadName(raw: unknown): string {
+  const base = (typeof raw === "string" ? raw : "").split(/[\\/]/).pop() ?? "";
+  const cleaned = base.replace(/[\u0000-\u001f\u007f]/g, "").trim().slice(0, 100);
+  return cleaned && cleaned !== "." && cleaned !== ".." ? cleaned : "documents";
+}
+
 // ------------------------------- showcase ------------------------------------
 
 /** The business's logo, or its initials on a tinted disc when it has none. */
@@ -1026,8 +1042,8 @@ function About({ profile }: { profile: Profile }) {
       {profile.about && <p className="pre">{profile.about}</p>}
       {profile.gallery && profile.gallery.length > 0 && (
         <div className="gallery">
-          {profile.gallery.map((h) => (
-            <GalleryItem key={h} hash={h} onOpen={setZoom} />
+          {profile.gallery.map((h, i) => (
+            <GalleryItem key={`${i}-${h}`} hash={h} onOpen={setZoom} />
           ))}
         </div>
       )}
@@ -1061,6 +1077,7 @@ function PickedPreview({ file, round }: { file: File | null; round?: boolean }) 
   return url ? <img className={`picked${round ? " picked--round" : ""}`} src={url} alt="" /> : null;
 }
 
+/** Backed money against the goal, with a mark at the minimum target. */
 function Progress({ backed, raise, thin }: { backed: bigint; raise: Raise; thin?: boolean }) {
   return (
     <span className={`progress-track${thin ? " progress-track--thin" : ""}`}>
@@ -1234,7 +1251,7 @@ function CreateRaise(props: {
         const showcaseIssue = profileProblem(profile);
         if (showcaseIssue) throw new Error(showcaseIssue);
 
-        const terms = termsFile({
+        const termsValue: Terms = {
           v: 2,
           name: form.name.trim(),
           summary: form.summary.trim(),
@@ -1242,7 +1259,11 @@ function CreateRaise(props: {
           terms: form.terms.trim(),
           confidentiality: form.confidentiality.trim(),
           ...(Object.keys(profile).length ? { profile } : {}),
-        });
+        };
+        // The same check every visitor's browser runs before showing the terms.
+        const termsIssue = termsProblem(termsValue);
+        if (termsIssue) throw new Error(termsIssue);
+        const terms = termsFile(termsValue);
         // One wallet signature covers every upload: documents, pictures, then the terms that name them.
         const hashes = await putBlobs(props.session.api, [{ bytes: bundle, type: "application/json" }, ...pictures, terms]);
         const docsHash = hashes[0];
@@ -1277,10 +1298,10 @@ function CreateRaise(props: {
       </p>
       <div className="form-grid">
         <label className="form-group">
-          Business name <input value={form.name} onChange={set("name")} maxLength={80} />
+          Business name <input value={form.name} onChange={set("name")} maxLength={TERMS_LIMITS.name} />
         </label>
         <label className="form-group">
-          One-line summary <input value={form.summary} onChange={set("summary")} maxLength={200} />
+          One-line summary <input value={form.summary} onChange={set("summary")} maxLength={TERMS_LIMITS.summary} />
         </label>
         <label className="form-group">
           Goal (ADA) <input value={form.goal} onChange={set("goal")} inputMode="decimal" />
@@ -1406,11 +1427,16 @@ function CreateRaise(props: {
       {linkIssue && <p className="error">{linkIssue}</p>}
       <label className="form-group">
         Offering terms (public)
-        <textarea value={form.terms} onChange={set("terms")} rows={6} />
+        <textarea value={form.terms} onChange={set("terms")} rows={6} maxLength={TERMS_LIMITS.terms} />
       </label>
       <label className="form-group">
         Confidentiality terms backers sign before seeing documents
-        <textarea value={form.confidentiality} onChange={set("confidentiality")} rows={4} />
+        <textarea
+          value={form.confidentiality}
+          onChange={set("confidentiality")}
+          rows={4}
+          maxLength={TERMS_LIMITS.confidentiality}
+        />
       </label>
       <label className="form-group">
         Financial documents (encrypted before upload, up to 1.9 MB)
