@@ -48,7 +48,7 @@ cp app/.env.example app/.env.local    # set VITE_DEMETER_API_KEY (a Demeter prep
 just app                              # http://127.0.0.1:5173
 ```
 
-Connect a CIP-30 wallet (Lace, Eternl and others) set to preprod. The app reads the deployment from `off-chain/cenote.json`. Encrypted documents and public terms go to a small content-addressed store that runs inside the app's server (`app/server/blob-store.ts`). It only ever holds ciphertext and public terms, and every read is checked against its on-chain hash.
+Connect a CIP-30 wallet (Lace, Eternl and others) set to preprod. The app reads the deployment from `off-chain/cenote.json`. Encrypted documents and public terms go to a small content-addressed store that runs inside the app's server (`app/server/blob-store.ts`). It only ever holds ciphertext and public terms, accepts an upload only with a fresh wallet signature over the file's fingerprint (one signature per batch), and every read is checked against its on-chain hash.
 
 To try it on a local devnet instead, start `just -f devnet/Justfile dev`, deploy with `just -f off-chain/Justfile deploy`, and set `VITE_INDEXER_URL=/yaci/api/v1/`. The app then offers two throwaway test wallets, so no real wallet is involved.
 
@@ -83,4 +83,9 @@ just -f off-chain/Justfile deploy     # launches Settings; writes off-chain/ceno
 
 ## Team
 
-Wes Clarke. All code in this repository was written for this hackathon; none is ported from other projects.
+Wes Clarke, Anarchologic Labs.
+
+The validators, off-chain library and CLI were written for this hackathon. Some app pieces are ported from earlier Anarchologic Labs apps, and each ported file says so at its top:
+
+- From Hearth (Cardano crowdfunding): the design system (`app/src/hearth.css`), toast notices (`app/src/toast.tsx`), wallet helpers (`app/src/wallet.ts`), and the signed-upload check with its tests (`app/server/uploadAuth.ts`, `app/server/uploadAuth.test.mjs`, `app/src/uploadMessage.ts`).
+- From Pulsewave (wallet-based chat): handling of wallets that return `signData` as a plain string, and caching the derived document key per address (`app/src/crypto.ts`).

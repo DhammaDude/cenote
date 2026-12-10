@@ -151,3 +151,7 @@
 .config-error {
   border-color: var(--error);
 }
+
+/* Full-size progress bars are spans here too; give them block layout like the thin variant. */
+.progress-track { display: block; }
+.progress-track .progress-fill { display: block; }
