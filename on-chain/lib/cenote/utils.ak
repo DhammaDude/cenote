@@ -27,17 +27,28 @@ pub fn state_name(id: ByteArray) -> AssetName {
 
 /// Tag byte "H" plus the round: a share token valid for payout round `round`.
 pub fn share_name(id: ByteArray, round: Int) -> AssetName {
-  bytearray.concat(bytearray.push(id, 0x48), bytearray.from_int_big_endian(round, 2))
+  bytearray.concat(
+    bytearray.push(id, 0x48),
+    bytearray.from_int_big_endian(round, 2),
+  )
 }
 
 /// Tag byte "P" plus the round: the token marking a genuine payout UTxO.
 pub fn payout_name(id: ByteArray, round: Int) -> AssetName {
-  bytearray.concat(bytearray.push(id, 0x50), bytearray.from_int_big_endian(round, 2))
+  bytearray.concat(
+    bytearray.push(id, 0x50),
+    bytearray.from_int_big_endian(round, 2),
+  )
 }
 
 /// Tag byte "A": the token marking a genuine agreement UTxO.
 pub fn agreement_name(id: ByteArray) -> AssetName {
   bytearray.push(id, 0x41)
+}
+
+/// Tag byte "B": the token marking a genuine backing UTxO.
+pub fn backing_name(id: ByteArray) -> AssetName {
+  bytearray.push(id, 0x42)
 }
 
 // --------------------------------- time --------------------------------------
@@ -66,6 +77,18 @@ pub fn starts_after(range: ValidityRange, t: Int) -> Bool {
       }
     _ -> False
   }
+}
+
+/// The validity range's finite lower bound (its earliest time).
+pub fn lower_bound(range: ValidityRange) -> Int {
+  expect Finite(lower) = range.lower_bound.bound_type
+  lower
+}
+
+/// The validity range's finite upper bound (its latest time).
+pub fn upper_bound(range: ValidityRange) -> Int {
+  expect Finite(upper) = range.upper_bound.bound_type
+  upper
 }
 
 // ------------------------------- addresses -----------------------------------

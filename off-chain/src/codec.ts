@@ -5,6 +5,7 @@ import {
   mConStr,
   mConStr0,
   mConStr1,
+  serializeAddressObj,
   serializeData,
 } from "@meshsdk/core";
 import { blake2b } from "@noble/hashes/blake2b";
@@ -19,7 +20,12 @@ export type Status = "open" | "funded" | "cancelled";
 export type Raise = {
   id: string;
   business: string;
+  /** Bech32 address paid on settlement (minus the protocol and relay fees). */
+  businessAddress: string;
+  /** Lovelace sought; also the cap. */
   goal: bigint;
+  /** Lovelace that must be backed before the deadline for the raise to lock. */
+  minTarget: bigint;
   sharePrice: bigint;
   deadline: number;
   termsHash: string;
@@ -30,6 +36,9 @@ export type Raise = {
 };
 
 export type Payout = { id: string; round: number; perShare: bigint };
+
+/** One backer's backing of a raise, held in its own UTxO. */
+export type Backing = { id: string; backer: string; shares: bigint };
 
 export type Agreement = {
   id: string;
@@ -42,7 +51,8 @@ export type Agreement = {
 export type CenoteDatum =
   | { kind: "raise"; raise: Raise }
   | { kind: "payout"; payout: Payout }
-  | { kind: "agreement"; agreement: Agreement };
+  | { kind: "agreement"; agreement: Agreement }
+  | { kind: "backing"; backing: Backing };
 
 export type OutRef = { txHash: string; outputIndex: number };
 
@@ -69,6 +79,7 @@ export const stateName = (id: string) => hex(0x53) + id;
 export const shareName = (id: string, round: number) => hex(0x48) + id + round2(round);
 export const payoutName = (id: string, round: number) => hex(0x50) + id + round2(round);
 export const agreementName = (id: string) => hex(0x41) + id;
+export const backingName = (id: string) => hex(0x42) + id;
 
 // --------------------------------- datums ------------------------------------
 
@@ -80,7 +91,9 @@ export function raiseDatum(r: Raise): Data {
     mConStr0([
       r.id,
       r.business,
+      addressData(r.businessAddress),
       r.goal,
+      r.minTarget,
       r.sharePrice,
       r.deadline,
       r.termsHash,
@@ -90,6 +103,10 @@ export function raiseDatum(r: Raise): Data {
       r.rounds,
     ]),
   ]);
+}
+
+export function backingDatum(b: Backing): Data {
+  return mConStr(3, [mConStr0([b.id, addressData(b.backer), b.shares])]);
 }
 
 export function payoutDatum(p: Payout): Data {
@@ -134,28 +151,33 @@ function bytes(value: Json | undefined): string {
   return value.bytes;
 }
 
-/** Decode a Cenote inline datum (CBOR hex). Throws if it is not one. */
-export function decodeDatum(cbor: string): CenoteDatum {
+/**
+ * Decode a Cenote inline datum (CBOR hex). Throws if it is not one. Addresses
+ * in it come back as bech32 for `network` (0 testnet, 1 mainnet).
+ */
+export function decodeDatum(cbor: string, network: 0 | 1 = 0): CenoteDatum {
   const json = deserializeDatum<Json>(cbor);
   const [inner] = constr(json, 1);
   switch (indexOf(json)) {
     case 0: {
-      const f = constr(inner, 10);
-      const status = statusByIndex[indexOf(f[8])];
+      const f = constr(inner, 12);
+      const status = statusByIndex[indexOf(f[10])];
       if (status === undefined) throw new Error("bad status");
       return {
         kind: "raise",
         raise: {
           id: bytes(f[0]),
           business: bytes(f[1]),
-          goal: int(f[2]),
-          sharePrice: int(f[3]),
-          deadline: Number(int(f[4])),
-          termsHash: bytes(f[5]),
-          docsHash: bytes(f[6]),
-          raised: int(f[7]),
+          businessAddress: addressFromData(f[2], network),
+          goal: int(f[3]),
+          minTarget: int(f[4]),
+          sharePrice: int(f[5]),
+          deadline: Number(int(f[6])),
+          termsHash: bytes(f[7]),
+          docsHash: bytes(f[8]),
+          raised: int(f[9]),
           status,
-          rounds: Number(int(f[9])),
+          rounds: Number(int(f[11])),
         },
       };
     }
@@ -180,6 +202,13 @@ export function decodeDatum(cbor: string): CenoteDatum {
         },
       };
     }
+    case 3: {
+      const f = constr(inner, 3);
+      return {
+        kind: "backing",
+        backing: { id: bytes(f[0]), backer: addressFromData(f[1], network), shares: int(f[2]) },
+      };
+    }
     default:
       throw new Error("not a Cenote datum");
   }
@@ -188,33 +217,52 @@ export function decodeDatum(cbor: string): CenoteDatum {
 // -------------------------------- redeemers ----------------------------------
 
 export const action = {
-  back: (shares: bigint) => mConStr(0, [shares]),
+  lock: () => mConStr(0, []),
   cancel: () => mConStr(1, []),
-  withdraw: () => mConStr(2, []),
-  refund: (shares: bigint) => mConStr(3, [shares]),
-  deposit: (perShare: bigint) => mConStr(4, [perShare]),
-  claim: (shares: bigint) => mConStr(5, [shares]),
-  approve: (sealedKey: string) => mConStr(6, [sealedKey]),
-  closeAgreement: () => mConStr(7, []),
+  settle: () => mConStr(2, []),
+  refund: () => mConStr(3, []),
+  cancelBacking: () => mConStr(4, []),
+  deposit: (perShare: bigint) => mConStr(5, [perShare]),
+  claim: (shares: bigint) => mConStr(6, [shares]),
+  approve: (sealedKey: string) => mConStr(7, [sealedKey]),
+  closeAgreement: () => mConStr(8, []),
 };
 
 export const mintAction = {
   createRaise: (seed: OutRef) => mConStr(0, [outRefData(seed)]),
-  signAgreement: () => mConStr(1, []),
-  delegate: () => mConStr(2, []),
+  back: () => mConStr(1, []),
+  signAgreement: () => mConStr(2, []),
+  delegate: () => mConStr(3, []),
 };
 
 // --------------------------------- address -----------------------------------
 
 /**
- * A key-payment address as Plutus `Address` data, for the `fee_address`
- * validator parameter: `Constr 0 [VerificationKey(pkh), Option<Inline(stake)>]`.
+ * A key-payment address as Plutus `Address` data (the fee address parameter,
+ * a raise's business address, a backing's backer):
+ * `Constr 0 [VerificationKey(pkh), Option<Inline(stake credential)>]`.
  */
 export function addressData(bech32: string): Data {
-  const { pubKeyHash, stakeCredentialHash } = deserializeAddress(bech32);
-  if (!pubKeyHash) throw new Error("the fee address must have a payment key");
+  const { pubKeyHash, stakeCredentialHash, stakeScriptCredentialHash } =
+    deserializeAddress(bech32);
+  if (!pubKeyHash) throw new Error("the address must have a payment key");
   const stake = stakeCredentialHash
     ? mConStr0([mConStr0([mConStr0([stakeCredentialHash])])])
-    : mConStr1([]);
+    : stakeScriptCredentialHash
+      ? mConStr0([mConStr0([mConStr1([stakeScriptCredentialHash])])])
+      : mConStr1([]);
   return mConStr0([mConStr0([pubKeyHash]), stake]);
+}
+
+/** The bech32 address of Plutus `Address` data (as JSON), for `network`. */
+function addressFromData(value: Json | undefined, network: 0 | 1): string {
+  // serializeAddressObj takes the same constructor/fields JSON shape.
+  return serializeAddressObj(value as Parameters<typeof serializeAddressObj>[0], network);
+}
+
+/** The payment key hash of a key address. */
+export function paymentKeyOf(bech32: string): string {
+  const { pubKeyHash } = deserializeAddress(bech32);
+  if (!pubKeyHash) throw new Error("the address must have a payment key");
+  return pubKeyHash;
 }

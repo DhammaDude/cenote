@@ -25,11 +25,15 @@ import {
   type Agreement,
   agreementDatum,
   agreementName,
+  type Backing,
+  backingDatum,
+  backingName,
   decodeDatum,
   mintAction,
   type Payout,
   payoutDatum,
   payoutName,
+  paymentKeyOf,
   type Raise,
   raiseDatum,
   raiseId,
@@ -51,11 +55,32 @@ export const TX_TTL_MS = 10 * 60_000;
 export const PAYOUT_MIN_ADA = 2_000_000n;
 
 /**
- * Lovelace locked in a raise when created. Backing, refunds and withdrawal move
- * exactly the backed amount in and out, so this deposit must already cover the
- * datum at its largest (raised near the goal, several payout rounds).
+ * Lovelace locked in a raise when created. The raise's value never changes
+ * afterwards, so this must already cover the datum at its largest.
  */
 export const RAISE_ADA = 3_000_000n;
+
+/**
+ * Lovelace a backing carries on top of what it backs (the validator's
+ * `backing_deposit`). It is returned with the shares, or with the refund.
+ */
+export const BACKING_DEPOSIT = 2_000_000n;
+
+/** Relay fee on a settlement: 0.25%, at least 1 ADA (the validator's). */
+export const RELAY_BPS = 25n;
+export const RELAY_MIN = 1_000_000n;
+
+/** Deadline limits of a mainnet or preprod deployment: 7 to 90 days. */
+export const DAY_MS = 86_400_000;
+export const MIN_DURATION_MS = 7 * DAY_MS;
+export const MAX_DURATION_MS = 90 * DAY_MS;
+export const DEFAULT_DURATION_MS = 30 * DAY_MS;
+
+/** A new raise's minimum target, as a share of its goal, unless set: 75%. */
+export const DEFAULT_MIN_TARGET_BPS = 7_500n;
+
+/** Backings settled or refunded in one transaction. */
+export const BATCH_SIZE = 8;
 
 /**
  * Lovelace locked in an agreement when signed. The validator keeps its value
@@ -124,10 +149,13 @@ export async function findSettingsUtxo(
 /** Everything that fixes one Cenote deployment. */
 export type CenoteConfig = {
   settings: SettingsRef;
-  /** Protocol fee in basis points, 0 to 1000. */
+  /** Protocol fee in basis points, 0 to 1000, taken when backings settle. */
   feeBps: number;
   /** Bech32 address receiving the protocol fee. */
   feeAddress: string;
+  /** Shortest and longest a raise may run, in ms (default 7 and 90 days). */
+  minDurationMs?: number;
+  maxDurationMs?: number;
 };
 
 export type CenoteScript = { code: string; policyId: string; address: string };
@@ -137,30 +165,62 @@ export function cenoteScript(config: CenoteConfig, network: NetworkInput): Cenot
   if (!Number.isInteger(config.feeBps) || config.feeBps < 0 || config.feeBps > 1000) {
     throw new Error("feeBps must be a whole number from 0 to 1000");
   }
+  const { min, max } = durations(config);
   const code = applyParamsToScript(getBundledValidator(), [
     config.settings.policyId,
     config.settings.tokenName,
     config.feeBps,
     addressData(config.feeAddress),
+    min,
+    max,
   ]);
   const policyId = resolveScriptHash(code, LANGUAGE_VERSION);
   const address = new TxBuilder({ network }).scriptAddress({ code, version: LANGUAGE_VERSION });
   return { code, policyId, address };
 }
 
+function durations(config: CenoteConfig) {
+  const min = config.minDurationMs ?? MIN_DURATION_MS;
+  const max = config.maxDurationMs ?? MAX_DURATION_MS;
+  if (!Number.isInteger(min) || !Number.isInteger(max) || min < 0 || max < min) {
+    throw new Error("minDurationMs and maxDurationMs must be whole ms with min <= max");
+  }
+  return { min, max };
+}
+
+/** Protocol and relay fees on settling `amount` lovelace. */
+export function settlementFees(amount: bigint, feeBps: number) {
+  const fee = (amount * BigInt(feeBps)) / 10_000n;
+  const percent = (amount * RELAY_BPS) / 10_000n;
+  const relay = percent > RELAY_MIN ? percent : RELAY_MIN;
+  const business = amount - fee - relay;
+  return { fee, relay, business: business > 0n ? business : 0n };
+}
+
 /** A genuine Cenote UTxO with its decoded datum. */
 export type RaiseUtxo = { utxo: UTxO; raise: Raise };
 export type PayoutUtxo = { utxo: UTxO; payout: Payout };
 export type AgreementUtxo = { utxo: UTxO; agreement: Agreement };
+export type BackingUtxo = { utxo: UTxO; backing: Backing };
 
 export type NewRaise = {
   goal: bigint;
+  /** Defaults to 75% of the goal, rounded down to whole shares. */
+  minTarget?: bigint;
   sharePrice: bigint;
   /** POSIX ms. */
   deadline: number;
   termsHash: string;
   docsHash: string;
+  /** Where settled money goes; defaults to the wallet's change address. */
+  businessAddress?: string;
 };
+
+/** The default minimum target: 75% of the goal, in whole shares, at least one. */
+export function defaultMinTarget(goal: bigint, sharePrice: bigint): bigint {
+  const shares = (goal * DEFAULT_MIN_TARGET_BPS) / 10_000n / sharePrice;
+  return (shares > 0n ? shares : 1n) * sharePrice;
+}
 
 export type CenoteContractInput = CenoteConfig & {
   provider: CenoteProvider;
@@ -180,10 +240,20 @@ const lovelaceOf = (utxo: UTxO) =>
 const quantityOf = (utxo: UTxO, unit: string) =>
   BigInt(utxo.output.amount.find((a) => a.unit === unit)?.quantity ?? "0");
 
-function keyHashOf(address: string): string {
-  const { pubKeyHash } = deserializeAddress(address);
-  if (!pubKeyHash) throw new Error("The wallet's change address has no payment key");
-  return pubKeyHash;
+/** Ledger order of inputs: by transaction hash, then output index. */
+export function byOutRef<T extends { utxo: UTxO }>(a: T, b: T): number {
+  if (a.utxo.input.txHash !== b.utxo.input.txHash) {
+    return a.utxo.input.txHash < b.utxo.input.txHash ? -1 : 1;
+  }
+  return a.utxo.input.outputIndex - b.utxo.input.outputIndex;
+}
+
+/** The backed lovelace of some backings. */
+export const backedOf = (backings: BackingUtxo[], sharePrice: bigint) =>
+  backings.reduce((total, b) => total + b.backing.shares * sharePrice, 0n);
+
+function networkId(network: NetworkInput): 0 | 1 {
+  return network === "mainnet" ? 1 : 0;
 }
 
 export class CenoteContract {
@@ -194,6 +264,7 @@ export class CenoteContract {
   private readonly builder: TxBuilder;
   private readonly now: () => Promise<number>;
   private readonly ttlMs: number;
+  private readonly networkId: 0 | 1;
 
   constructor(input: CenoteContractInput) {
     this.provider = input.provider;
@@ -202,9 +273,19 @@ export class CenoteContract {
     this.builder = new TxBuilder({ network: input.network, provider: input.provider });
     this.script = cenoteScript(input, input.network);
     this.ttlMs = input.ttlMs ?? TX_TTL_MS;
+    this.networkId = networkId(input.network);
     this.now =
       input.now ??
       (async () => Number((await this.provider.get("blocks/latest")).time) * 1000);
+  }
+
+  get feeBps(): number {
+    return this.config.feeBps;
+  }
+
+  /** Shortest and longest a raise may run on this deployment, in ms. */
+  get durations(): { min: number; max: number } {
+    return durations(this.config);
   }
 
   private get plutus() {
@@ -233,8 +314,13 @@ export class CenoteContract {
 
   /** The wallet's payment key hash. */
   async walletKeyHash(): Promise<string> {
+    return paymentKeyOf(await this.walletAddress());
+  }
+
+  /** The wallet's change address. */
+  async walletAddress(): Promise<string> {
     const { changeAddress } = await this.builder.readPayer(this.wallet);
-    return keyHashOf(changeAddress);
+    return changeAddress;
   }
 
   // ------------------------------- queries -----------------------------------
@@ -243,11 +329,20 @@ export class CenoteContract {
     return this.provider.fetchAddressUTxOs(this.script.address);
   }
 
+  private decode(utxo: UTxO) {
+    if (!utxo.output.plutusData) return undefined;
+    try {
+      return decodeDatum(utxo.output.plutusData, this.networkId);
+    } catch {
+      return undefined;
+    }
+  }
+
   /** Every genuine raise: decoded, and holding its own state token. */
   async raises(): Promise<RaiseUtxo[]> {
     const found: RaiseUtxo[] = [];
     for (const utxo of await this.scriptUtxos()) {
-      const datum = tryDecode(utxo);
+      const datum = this.decode(utxo);
       if (datum?.kind !== "raise") continue;
       if (quantityOf(utxo, this.unit(stateName(datum.raise.id))) !== 1n) continue;
       found.push({ utxo, raise: datum.raise });
@@ -259,10 +354,23 @@ export class CenoteContract {
     return (await this.raises()).find((r) => r.raise.id === id);
   }
 
+  /** Genuine backings: of raise `id`, or of every raise. Oldest outputs first. */
+  async backings(id?: string): Promise<BackingUtxo[]> {
+    const found: BackingUtxo[] = [];
+    for (const utxo of await this.scriptUtxos()) {
+      const datum = this.decode(utxo);
+      if (datum?.kind !== "backing") continue;
+      if (id !== undefined && datum.backing.id !== id) continue;
+      if (quantityOf(utxo, this.unit(backingName(datum.backing.id))) !== 1n) continue;
+      found.push({ utxo, backing: datum.backing });
+    }
+    return found.sort(byOutRef);
+  }
+
   async payouts(id: string): Promise<PayoutUtxo[]> {
     const found: PayoutUtxo[] = [];
     for (const utxo of await this.scriptUtxos()) {
-      const datum = tryDecode(utxo);
+      const datum = this.decode(utxo);
       if (datum?.kind !== "payout" || datum.payout.id !== id) continue;
       const token = this.unit(payoutName(id, datum.payout.round));
       if (quantityOf(utxo, token) !== 1n) continue;
@@ -274,7 +382,7 @@ export class CenoteContract {
   async agreements(id: string): Promise<AgreementUtxo[]> {
     const found: AgreementUtxo[] = [];
     for (const utxo of await this.scriptUtxos()) {
-      const datum = tryDecode(utxo);
+      const datum = this.decode(utxo);
       if (datum?.kind !== "agreement" || datum.agreement.id !== id) continue;
       if (quantityOf(utxo, this.unit(agreementName(id))) !== 1n) continue;
       found.push({ utxo, agreement: datum.agreement });
@@ -304,13 +412,15 @@ export class CenoteContract {
     const { utxos, changeAddress } = await this.builder.readPayer(this.wallet);
     const seed = utxos[0];
     if (seed === undefined) throw new Error("No UTxOs found in wallet");
-    const business = keyHashOf(changeAddress);
+    const business = paymentKeyOf(changeAddress);
     const seedRef = { txHash: seed.txHash, outputIndex: seed.outputIndex };
     const id = raiseId(seedRef);
     const raise: Raise = {
       id,
       business,
+      businessAddress: params.businessAddress ?? changeAddress,
       goal: params.goal,
+      minTarget: params.minTarget ?? defaultMinTarget(params.goal, params.sharePrice),
       sharePrice: params.sharePrice,
       deadline: params.deadline,
       termsHash: params.termsHash,
@@ -319,6 +429,14 @@ export class CenoteContract {
       status: "open",
       rounds: 0,
     };
+    // The validator checks the deadline against both ends of the validity
+    // range: at least the shortest duration after its end, at most the longest
+    // after its start.
+    const { min, max } = this.durations;
+    const now = await this.now();
+    const until = Math.min(now + this.ttlMs, params.deadline - min);
+    if (until <= now) throw new Error("The deadline is too soon for this deployment");
+    if (params.deadline - now > max) throw new Error("The deadline is too far away");
     const built = await this.builder.build(
       [
         spend.pubKey({ utxo: seed, label: "seed" }),
@@ -335,25 +453,38 @@ export class CenoteContract {
         }),
         referenceInput({ utxo: await this.settingsUtxo(), label: "settings" }),
         guard.pubKey({ keyHash: business }),
-        await this.beforeDeadline(params.deadline),
+        validity({ from: now, until }),
       ],
       { payer: this.wallet },
     );
     return { built, id };
   }
 
-  /** Back a raise with `shares` shares; the share tokens go to the wallet. */
+  /**
+   * Back an open raise with `shares` shares. The money waits in its own backing
+   * UTxO until the raise is locked (then it settles into shares for the wallet)
+   * or fails (then it is refunded). The wallet can take it back until the lock.
+   */
   async back({ utxo, raise }: RaiseUtxo, shares: bigint): Promise<BuiltTx> {
-    const amount = shares * raise.sharePrice;
+    const backer = await this.walletAddress();
+    const backing: Backing = { id: raise.id, backer, shares };
     return this.builder.build(
       [
-        spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.back(shares) } }),
         mint.plutus({
           script: this.plutus,
-          redeemer: { data: mintAction.delegate() },
-          assets: { [shareName(raise.id, 0)]: shares },
+          redeemer: { data: mintAction.back() },
+          assets: { [backingName(raise.id)]: 1n },
         }),
-        this.raiseOutput({ ...raise, raised: raise.raised + amount }, lovelaceOf(utxo) + amount),
+        output({
+          address: this.script.address,
+          value: {
+            lovelace: shares * raise.sharePrice + BACKING_DEPOSIT,
+            [this.unit(backingName(raise.id))]: 1n,
+          },
+          datum: { type: "inline", data: backingDatum(backing) },
+          label: "backing",
+        }),
+        referenceInput({ utxo, label: "raise" }),
         referenceInput({ utxo: await this.settingsUtxo(), label: "settings" }),
         await this.beforeDeadline(raise.deadline),
       ],
@@ -361,26 +492,100 @@ export class CenoteContract {
     );
   }
 
-  /** The business cancels an open raise before its deadline. */
-  async cancel({ utxo, raise }: RaiseUtxo): Promise<BuiltTx> {
+  /** The backer takes back their backing while the raise is still open. */
+  async cancelBacking({ utxo, backing }: BackingUtxo, raise: RaiseUtxo): Promise<BuiltTx> {
     return this.builder.build(
       [
-        spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.cancel() } }),
-        this.raiseOutput({ ...raise, status: "cancelled" }, lovelaceOf(utxo)),
-        guard.pubKey({ keyHash: raise.business }),
+        spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.cancelBacking() } }),
+        mint.plutus({
+          script: this.plutus,
+          redeemer: { data: mintAction.delegate() },
+          assets: { [backingName(backing.id)]: -1n },
+        }),
+        referenceInput({ utxo: raise.utxo, label: "raise" }),
+        guard.pubKey({ keyHash: paymentKeyOf(backing.backer) }),
+      ],
+      { payer: this.wallet },
+    );
+  }
+
+  /**
+   * Lock an open raise before its deadline, showing backings that reach its
+   * minimum target. Anyone can; the relayer normally does. Uses the largest
+   * backings first, so as few as possible are referenced.
+   */
+  async lock({ utxo, raise }: RaiseUtxo, backings: BackingUtxo[]): Promise<BuiltTx> {
+    const shown: BackingUtxo[] = [];
+    let total = 0n;
+    for (const b of [...backings].sort((x, y) => Number(y.backing.shares - x.backing.shares))) {
+      if (total >= raise.minTarget) break;
+      shown.push(b);
+      total += b.backing.shares * raise.sharePrice;
+    }
+    if (total < raise.minTarget) throw new Error("The backings do not reach the minimum target");
+    return this.builder.build(
+      [
+        spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.lock() } }),
+        this.raiseOutput({ ...raise, status: "funded" }, lovelaceOf(utxo)),
+        ...shown.map((b) => referenceInput({ utxo: b.utxo, label: "backing" })),
         await this.beforeDeadline(raise.deadline),
       ],
       { payer: this.wallet },
     );
   }
 
-  /** The business takes a full raise; the protocol fee goes to the fee address. */
-  async withdraw({ utxo, raise }: RaiseUtxo): Promise<BuiltTx> {
-    const fee = (raise.raised * BigInt(this.config.feeBps)) / 10_000n;
+  /** The business cancels an open raise; its backings are then refunded. */
+  async cancel({ utxo, raise }: RaiseUtxo): Promise<BuiltTx> {
+    return this.builder.build(
+      [
+        spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.cancel() } }),
+        this.raiseOutput({ ...raise, status: "cancelled" }, lovelaceOf(utxo)),
+        guard.pubKey({ keyHash: raise.business }),
+      ],
+      { payer: this.wallet },
+    );
+  }
+
+  /**
+   * Settle backings of a locked raise (at most BATCH_SIZE): each backer gets
+   * their shares and deposit back, the business the money minus the protocol
+   * fee and the relay fee, which stays with whoever builds this (the wallet).
+   */
+  async settle({ utxo, raise }: RaiseUtxo, backings: BackingUtxo[]): Promise<BuiltTx> {
+    const batch = [...backings].sort(byOutRef).slice(0, BATCH_SIZE);
+    if (batch.length === 0) throw new Error("No backings to settle");
+    const shares = batch.reduce((n, b) => n + b.backing.shares, 0n);
+    const amount = shares * raise.sharePrice;
+    const { fee, business } = settlementFees(amount, this.config.feeBps);
+    const round = raise.rounds;
+    const share = this.unit(shareName(raise.id, round));
     const parts: TxPart[] = [
-      spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.withdraw() } }),
-      this.raiseOutput({ ...raise, status: "funded" }, lovelaceOf(utxo) - raise.raised),
-      guard.pubKey({ keyHash: raise.business }),
+      spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.settle() } }),
+      ...batch.map((b) =>
+        spend.plutus({ utxo: b.utxo, script: this.plutus, redeemer: { data: action.settle() } }),
+      ),
+      mint.plutus({
+        script: this.plutus,
+        redeemer: { data: mintAction.delegate() },
+        assets: { [shareName(raise.id, round)]: shares, [backingName(raise.id)]: -BigInt(batch.length) },
+      }),
+      // Output order is checked: the raise, then each backer in input order.
+      this.raiseOutput({ ...raise, raised: raise.raised + amount }, lovelaceOf(utxo)),
+      ...batch.map((b) =>
+        output({
+          address: b.backing.backer,
+          value: {
+            lovelace: lovelaceOf(b.utxo) - b.backing.shares * raise.sharePrice,
+            [share]: b.backing.shares,
+          },
+          label: "shares",
+        }),
+      ),
+      output({
+        address: raise.businessAddress,
+        value: { lovelace: business > MIN_FEE_OUTPUT ? business : MIN_FEE_OUTPUT },
+        label: "business",
+      }),
     ];
     if (fee > 0n) {
       parts.push(
@@ -394,26 +599,36 @@ export class CenoteContract {
     return this.builder.build(parts, { payer: this.wallet });
   }
 
-  /** Burn `shares` round-0 shares of a failed or cancelled raise for a refund. */
-  async refund({ utxo, raise }: RaiseUtxo, shares: bigint): Promise<BuiltTx> {
-    const amount = shares * raise.sharePrice;
+  /**
+   * Refund backings (at most BATCH_SIZE) of a cancelled raise, or of an open one
+   * past its deadline, in full to each backer. Anyone can; no fee.
+   */
+  async refund({ utxo, raise }: RaiseUtxo, backings: BackingUtxo[]): Promise<BuiltTx> {
+    const batch = [...backings].sort(byOutRef).slice(0, BATCH_SIZE);
+    if (batch.length === 0) throw new Error("No backings to refund");
     const parts: TxPart[] = [
-      spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.refund(shares) } }),
+      spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.refund() } }),
+      ...batch.map((b) =>
+        spend.plutus({ utxo: b.utxo, script: this.plutus, redeemer: { data: action.refund() } }),
+      ),
       mint.plutus({
         script: this.plutus,
         redeemer: { data: mintAction.delegate() },
-        assets: { [shareName(raise.id, 0)]: -shares },
+        assets: { [backingName(raise.id)]: -BigInt(batch.length) },
       }),
-      this.raiseOutput({ ...raise, raised: raise.raised - amount }, lovelaceOf(utxo) - amount),
+      this.raiseOutput(raise, lovelaceOf(utxo)),
+      ...batch.map((b) =>
+        output({ address: b.backing.backer, value: { lovelace: lovelaceOf(b.utxo) }, label: "refund" }),
+      ),
     ];
     if (raise.status === "open") parts.push(validity({ from: raise.deadline + 1 }));
     return this.builder.build(parts, { payer: this.wallet });
   }
 
-  /** The business deposits a payout of `perShare` lovelace for every share. */
+  /** The business deposits a payout of `perShare` lovelace for every issued share. */
   async deposit({ utxo, raise }: RaiseUtxo, perShare: bigint): Promise<BuiltTx> {
     const round = raise.rounds;
-    const totalShares = raise.goal / raise.sharePrice;
+    const totalShares = raise.raised / raise.sharePrice;
     return this.builder.build(
       [
         spend.plutus({ utxo, script: this.plutus, redeemer: { data: action.deposit(perShare) } }),
@@ -551,14 +766,5 @@ export class CenoteContract {
       datum: { type: "inline", data: raiseDatum(raise) },
       label: "raise",
     });
-  }
-}
-
-function tryDecode(utxo: UTxO) {
-  if (!utxo.output.plutusData) return undefined;
-  try {
-    return decodeDatum(utxo.output.plutusData);
-  } catch {
-    return undefined;
   }
 }

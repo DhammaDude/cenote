@@ -24,15 +24,19 @@ import { launchSettings, settingsRefFor } from "./settings.js";
 // local devnet when ../.env has INDEXER_URL, else to Demeter.
 //
 //   npm start                                   # status
-//   npx tsx src/cli.ts deploy [feeBps] [feeAddress] [applyDelayMs]
+//   npx tsx src/cli.ts deploy [feeBps] [feeAddress|wallet] [applyDelayMs] [minDurationMs] [maxDurationMs]
 //   npx tsx src/cli.ts pause | unpause
 //   npx tsx src/cli.ts raises
-//   npx tsx src/cli.ts create <goalAda> <sharePriceAda> <minutes> [terms text]
+//   npx tsx src/cli.ts create <goalAda> <sharePriceAda> <minutes> [minTargetAda] [terms text]
 //   npx tsx src/cli.ts back <id> <shares>
-//   npx tsx src/cli.ts cancel <id> | withdraw <id>
-//   npx tsx src/cli.ts refund <id> <shares>
+//   npx tsx src/cli.ts unback <id>            # take back the wallet's backings
+//   npx tsx src/cli.ts backings <id>
+//   npx tsx src/cli.ts lock <id> | cancel <id>
+//   npx tsx src/cli.ts settle <id> | refund <id>
 //   npx tsx src/cli.ts deposit <id> <perShareAda>
 //   npx tsx src/cli.ts claim <id> <round> <shares>
+//
+// The relayer (../relayer) does lock, settle and refund on its own.
 
 const ADA = 1_000_000n;
 
@@ -112,7 +116,13 @@ async function printStatus(): Promise<void> {
   }
 }
 
-async function deploy(feeBps: number, feeAddress: string | undefined, applyDelay: number) {
+async function deploy(
+  feeBps: number,
+  feeAddress: string | undefined,
+  applyDelay: number,
+  minDurationMs?: number,
+  maxDurationMs?: number,
+) {
   const env = requireEnv();
   const { wallet, provider } = await createWalletFromEnv(env);
   const address = await wallet.getChangeAddress();
@@ -129,13 +139,21 @@ async function deploy(feeBps: number, feeAddress: string | undefined, applyDelay
   const txHash = await submit(built, provider, address);
   saveDeployment(settings);
   const ref = settingsRefFor(settings, env.networkId);
-  const config = { settings: ref, feeBps, feeAddress: feeAddress ?? address };
+  const config = {
+    settings: ref,
+    feeBps,
+    feeAddress: feeAddress ?? address,
+    minDurationMs,
+    maxDurationMs,
+  };
   const script = cenoteScript(config, network);
   saveCenoteDeployment({
     network: env.network,
     settings,
     feeBps,
     feeAddress: config.feeAddress,
+    ...(minDurationMs === undefined ? {} : { minDurationMs }),
+    ...(maxDurationMs === undefined ? {} : { maxDurationMs }),
     policyId: script.policyId,
     address: script.address,
   });
@@ -170,9 +188,14 @@ async function listRaises(): Promise<void> {
   const { contract } = await connect();
   const raises = await contract.raises();
   if (raises.length === 0) console.log("No raises yet.");
+  const backings = await contract.backings();
   for (const { raise } of raises) {
+    const pending = backings
+      .filter((b) => b.backing.id === raise.id)
+      .reduce((n, b) => n + b.backing.shares * raise.sharePrice, 0n);
     console.log(
-      `${raise.id}  ${raise.status.padEnd(9)} ${ada(raise.raised)}/${ada(raise.goal)} ADA, ` +
+      `${raise.id}  ${raise.status.padEnd(9)} settled ${ada(raise.raised)}, backed ${ada(pending)} ` +
+        `(min ${ada(raise.minTarget)}, goal ${ada(raise.goal)}) ADA, ` +
         `share ${ada(raise.sharePrice)} ADA, deadline ${new Date(raise.deadline).toISOString()}, ` +
         `rounds ${raise.rounds}`,
     );
@@ -197,9 +220,15 @@ async function main(): Promise<void> {
     case "status":
       return printStatus();
     case "deploy":
-      return deploy(Number(args[0] ?? "100"), args[1] && args[1] !== "wallet" ? args[1] : undefined, Number(args[2] ?? "0"));
+      return deploy(
+        Number(args[0] ?? "300"),
+        args[1] && args[1] !== "wallet" ? args[1] : undefined,
+        Number(args[2] ?? "0"),
+        args[3] === undefined ? undefined : Number(args[3]),
+        args[4] === undefined ? undefined : Number(args[4]),
+      );
     case "settings-init":
-      return deploy(100, undefined, Number(args[0] ?? "0"));
+      return deploy(300, undefined, Number(args[0] ?? "0"));
     case "pause":
       return setPaused(true);
     case "unpause":
@@ -207,12 +236,14 @@ async function main(): Promise<void> {
     case "raises":
       return listRaises();
     case "create": {
-      need(3, "create <goalAda> <sharePriceAda> <minutes> [terms text]");
+      need(3, "create <goalAda> <sharePriceAda> <minutes> [minTargetAda] [terms text]");
       const { contract, provider, wallet } = await connect();
       const address = await wallet.getChangeAddress();
       await topupOnDevnet(provider, address, "10000");
-      const terms = args.slice(3).join(" ") || "Cenote offering terms";
+      const hasMin = args[3] !== undefined && /^\d+(\.\d+)?$/.test(args[3]);
+      const terms = args.slice(hasMin ? 4 : 3).join(" ") || "Cenote offering terms";
       const { built, id } = await contract.createRaise({
+        ...(hasMin ? { minTarget: toLovelace(args[3]!) } : {}),
         goal: toLovelace(args[0]!),
         sharePrice: toLovelace(args[1]!),
         deadline: Date.now() + Number(args[2]) * 60_000,
@@ -234,16 +265,51 @@ async function main(): Promise<void> {
       console.log(`Cancelled: ${await submit(await contract.cancel(found), provider, address)}`);
       return;
     }
-    case "withdraw": {
-      need(1, "withdraw <id>");
-      const { contract, provider, found, address } = await withRaise(args[0]!);
-      console.log(`Withdrawn: ${await submit(await contract.withdraw(found), provider, address)}`);
+    case "backings": {
+      need(1, "backings <id>");
+      const { contract, found } = await withRaise(args[0]!);
+      for (const { utxo, backing } of await contract.backings(args[0]!)) {
+        console.log(
+          `${utxo.input.txHash}#${utxo.input.outputIndex}  ${backing.shares} shares ` +
+            `(${ada(backing.shares * found.raise.sharePrice)} ADA) from ${backing.backer}`,
+        );
+      }
       return;
     }
-    case "refund": {
-      need(2, "refund <id> <shares>");
+    case "unback": {
+      need(1, "unback <id>");
       const { contract, provider, found, address } = await withRaise(args[0]!);
-      console.log(`Refunded: ${await submit(await contract.refund(found, BigInt(args[1]!)), provider, address)}`);
+      const mine = (await contract.backings(args[0]!)).filter((b) => b.backing.backer === address);
+      if (mine.length === 0) throw new Error("This wallet has no backings of that raise");
+      for (const b of mine) {
+        console.log(`Taken back: ${await submit(await contract.cancelBacking(b, found), provider, address)}`);
+      }
+      return;
+    }
+    case "lock": {
+      need(1, "lock <id>");
+      const { contract, provider, found, address } = await withRaise(args[0]!);
+      const built = await contract.lock(found, await contract.backings(args[0]!));
+      console.log(`Locked: ${await submit(built, provider, address)}`);
+      return;
+    }
+    case "settle":
+    case "refund": {
+      need(1, `${command} <id>`);
+      const ctx = await withRaise(args[0]!);
+      let found = ctx.found;
+      for (;;) {
+        const backings = await ctx.contract.backings(args[0]!);
+        if (backings.length === 0) break;
+        const built =
+          command === "settle"
+            ? await ctx.contract.settle(found, backings)
+            : await ctx.contract.refund(found, backings);
+        console.log(`${command === "settle" ? "Settled" : "Refunded"}: ${await submit(built, ctx.provider, ctx.address)}`);
+        const next = await ctx.contract.raise(args[0]!);
+        if (next === undefined) throw new Error("The raise disappeared");
+        found = next;
+      }
       return;
     }
     case "deposit": {
@@ -267,7 +333,7 @@ async function main(): Promise<void> {
     default:
       throw new Error(
         `Unknown command "${command}". Use: status | deploy | pause | unpause | raises | ` +
-          "create | back | cancel | withdraw | refund | deposit | claim",
+          "create | back | unback | backings | lock | cancel | settle | refund | deposit | claim",
       );
   }
 }

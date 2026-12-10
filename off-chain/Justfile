@@ -55,3 +55,9 @@ cli *args: _install
 
 clean:
     @rm -rf node_modules dist
+
+# The relayer: locks raises that reached their target, settles locked raises,
+# refunds failed or cancelled ones. Polls every 30 s; RELAYER_ONCE=1 for one
+# pass. Give it a throwaway wallet with RELAYER_MNEMONIC in .env.local.
+relayer: _install
+    @npm run --silent relayer

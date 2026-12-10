@@ -30,6 +30,8 @@
     "typecheck": "tsc --noEmit",
     "prestart": "npm run bundle-blueprint",
     "start": "tsx src/cli.ts",
+    "prerelayer": "npm run bundle-blueprint",
+    "relayer": "tsx src/relayer-main.ts",
     "pretest": "npm run bundle-blueprint",
     "test": "vitest run --passWithNoTests"
   },

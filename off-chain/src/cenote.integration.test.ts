@@ -4,8 +4,14 @@ import { config as loadDotenv } from "dotenv";
 import { type BuiltTx, MeshWallet, YaciProvider } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { type CenoteContract, CenoteContract as Contract, hasBundledBlueprint } from "./contract.js";
+import {
+  type CenoteContract,
+  CenoteContract as Contract,
+  hasBundledBlueprint,
+  settlementFees,
+} from "./contract.js";
 import { resolveNetwork, waitForTx, waitUntil } from "./node.js";
+import { relayOnce } from "./relayer.js";
 import { chainTime, launchSettings, ProtocolSettings } from "./settings.js";
 
 // End to end on a local Yaci devnet: every Cenote action, submitted for real,
@@ -63,10 +69,14 @@ async function freshWallet(provider: YaciProvider) {
 const sha = (byte: string) => byte.repeat(32);
 
 (canRun ? describe : describe.skip)("Cenote on a Yaci devnet", () => {
-  it("runs raises, payouts and agreements end to end", async () => {
+  it("runs raises, backings, the relayer's actions, payouts and agreements", async () => {
     const provider = new YaciProvider(indexerUrl, adminUrl);
     const business = await freshWallet(provider);
     const backer = await freshWallet(provider);
+    const backer2 = await freshWallet(provider);
+    // Stands in for the relayer: any wallet can lock, settle and refund.
+    const relayer = await freshWallet(provider);
+    const feeKeeper = await freshWallet(provider);
     const network = await resolveNetwork(
       {
         network: "preview",
@@ -89,19 +99,24 @@ const sha = (byte: string) => byte.repeat(32);
       deployment: launch.deployment,
     });
 
-    const feeAddress = business.address;
+    const feeAddress = feeKeeper.address;
     const forWallet = (wallet: MeshWallet) =>
       new Contract({
         provider,
         network,
         wallet,
         settings: settings.ref,
-        feeBps: 100,
+        feeBps: 300,
         feeAddress,
+        // Short raises on the devnet; mainnet and preprod use 7 to 90 days.
+        minDurationMs: 60_000,
+        maxDurationMs: 90 * 86_400_000,
         ttlMs: 120_000,
       });
     const biz = forWallet(business.wallet);
     const bak = forWallet(backer.wallet);
+    const bak2 = forWallet(backer2.wallet);
+    const rel = forWallet(relayer.wallet);
     scriptAddress = biz.script.address;
 
     async function submit(built: BuiltTx, address: string) {
@@ -129,10 +144,18 @@ const sha = (byte: string) => byte.repeat(32);
       return found;
     };
 
-    // ---- A raise that fills, pays out, and is claimed ----
+    const lovelaceAt = async (address: string) =>
+      (await provider.fetchAddressUTxOs(address)).reduce(
+        (n, u) => n + BigInt(u.output.amount.find((a) => a.unit === "lovelace")?.quantity ?? "0"),
+        0n,
+      );
+    const fails = (run: () => Promise<unknown>) => expect(run()).rejects.toThrow();
+
+    // ---- A raise that locks at its minimum, settles, pays out, and is claimed ----
     const now = await chainTime(provider);
     const created = await biz.createRaise({
       goal: 30n * ADA,
+      minTarget: 20n * ADA,
       sharePrice: 10n * ADA,
       deadline: now + 30 * 60_000,
       termsHash: sha("11"),
@@ -140,7 +163,11 @@ const sha = (byte: string) => byte.repeat(32);
     });
     await submit(created.built, business.address);
     const id = created.id;
-    expect((await raiseOf(bak, id)).raise.status).toBe("open");
+    expect((await raiseOf(bak, id)).raise).toMatchObject({
+      status: "open",
+      minTarget: 20n * ADA,
+      businessAddress: business.address,
+    });
 
     // Backer signs the terms; business approves with a sealed key.
     await submit(await bak.signAgreement(await raiseOf(bak, id), sha("33")), backer.address);
@@ -149,39 +176,68 @@ const sha = (byte: string) => byte.repeat(32);
     await submit(await biz.approve(agreement!, await raiseOf(biz, id), "ab".repeat(104)), business.address);
     expect((await bak.agreements(id))[0]?.agreement.sealedKey).toBe("ab".repeat(104));
 
-    // Back 2 shares, then 1 more to fill it.
-    await submit(await bak.back(await raiseOf(bak, id), 2n), backer.address);
-    expect((await bak.walletShares(id)).get(0)).toBe(2n);
-    // Over the cap is rejected by the script.
-    await expect(bak.back(await raiseOf(bak, id), 2n)).rejects.toThrow();
+    // Backer backs 1 share: not enough to lock yet.
     await submit(await bak.back(await raiseOf(bak, id), 1n), backer.address);
-    expect((await raiseOf(bak, id)).raise.raised).toBe(30n * ADA);
+    await fails(async () => rel.lock(await raiseOf(rel, id), await rel.backings(id)));
+    // More than the goal in one backing is refused.
+    await fails(async () => submit(await bak.back(await raiseOf(bak, id), 4n), backer.address));
 
-    // Only the business can withdraw; then it is Funded.
-    // Built by the backer, it still needs the business's signature: refused.
-    await expect(
-      (async () => submit(await bak.withdraw(await raiseOf(bak, id)), backer.address))(),
-    ).rejects.toThrow();
-    await submit(await biz.withdraw(await raiseOf(biz, id)), business.address);
-    expect((await raiseOf(biz, id)).raise.status).toBe("funded");
+    // Backer 2 backs 1, takes it back, and backs again. Nobody else can take it.
+    await submit(await bak2.back(await raiseOf(bak2, id), 1n), backer2.address);
+    const theirs = (await bak.backings(id)).find((b) => b.backing.backer === backer2.address)!;
+    await fails(async () =>
+      submit(await bak.cancelBacking(theirs, await raiseOf(bak, id)), backer.address),
+    );
+    await submit(await bak2.cancelBacking(theirs, await raiseOf(bak2, id)), backer2.address);
+    expect((await bak2.backings(id)).length).toBe(1);
+    await submit(await bak2.back(await raiseOf(bak2, id), 1n), backer2.address);
 
-    // Business deposits 1 ADA per share; backer claims for all 3 shares.
+    // 20 of 30 ADA backed reaches the minimum: anyone (the relayer) locks it.
+    await submit(await rel.lock(await raiseOf(rel, id), await rel.backings(id)), relayer.address);
+    expect((await raiseOf(rel, id)).raise.status).toBe("funded");
+    // Locked: no new backings, and no taking a backing back.
+    await fails(async () => submit(await bak.back(await raiseOf(bak, id), 1n), backer.address));
+    const mine = (await bak.backings(id)).find((b) => b.backing.backer === backer.address)!;
+    await fails(async () =>
+      submit(await bak.cancelBacking(mine, await raiseOf(bak, id)), backer.address),
+    );
+    // A locked raise cannot be refunded or cancelled.
+    await fails(async () =>
+      submit(await rel.refund(await raiseOf(rel, id), await rel.backings(id)), relayer.address),
+    );
+    await fails(async () => submit(await biz.cancel(await raiseOf(biz, id)), business.address));
+
+    // Settle: shares to each backer, the money (less 3% and the relay fee) to
+    // the business, 3% to the fee address.
+    const businessBefore = await lovelaceAt(business.address);
+    const feeBefore = await lovelaceAt(feeAddress);
+    await submit(await rel.settle(await raiseOf(rel, id), await rel.backings(id)), relayer.address);
+    const { fee, business: toBusiness } = settlementFees(20n * ADA, 300);
+    expect(await lovelaceAt(business.address)).toBe(businessBefore + toBusiness);
+    // 3% of 20 ADA is 0.6 ADA; the output is topped up to the ledger minimum of 1 ADA.
+    expect(await lovelaceAt(feeAddress)).toBe(feeBefore + (fee > ADA ? fee : ADA));
+    expect(await rel.backings(id)).toEqual([]);
+    expect((await raiseOf(rel, id)).raise.raised).toBe(20n * ADA);
+    expect((await bak.walletShares(id)).get(0)).toBe(1n);
+    expect((await bak2.walletShares(id)).get(0)).toBe(1n);
+
+    // Business deposits 1 ADA per issued share (2); backer claims for theirs.
     await submit(await biz.deposit(await raiseOf(biz, id), ADA), business.address);
     const [round0] = await bak.payouts(id);
     expect(round0?.payout).toEqual({ id, round: 0, perShare: ADA });
-    await submit(await bak.claim(round0!, 3n), backer.address);
+    await submit(await bak.claim(round0!, 1n), backer.address);
     const shares = await bak.walletShares(id);
     expect(shares.get(0) ?? 0n).toBe(0n);
-    expect(shares.get(1)).toBe(3n);
-    // The rolled shares cannot claim round 0 again.
+    expect(shares.get(1)).toBe(1n);
+    // The rolled share cannot claim round 0 again.
     const [again] = await bak.payouts(id);
-    await expect(bak.claim(again!, 3n)).rejects.toThrow();
+    await fails(() => bak.claim(again!, 1n));
 
     // Backer closes the agreement.
     await submit(await bak.closeAgreement((await bak.agreements(id))[0]!), backer.address);
     expect(await bak.agreements(id)).toEqual([]);
 
-    // ---- A cancelled raise refunds ----
+    // ---- A cancelled raise refunds in full, for free ----
     const c2 = await biz.createRaise({
       goal: 50n * ADA,
       sharePrice: 5n * ADA,
@@ -191,15 +247,23 @@ const sha = (byte: string) => byte.repeat(32);
     });
     await submit(c2.built, business.address);
     await submit(await bak.back(await raiseOf(bak, c2.id), 2n), backer.address);
-    await expect(
-      (async () => submit(await bak.cancel(await raiseOf(bak, c2.id)), backer.address))(),
-    ).rejects.toThrow();
+    await fails(async () => submit(await bak.cancel(await raiseOf(bak, c2.id)), backer.address));
     await submit(await biz.cancel(await raiseOf(biz, c2.id)), business.address);
-    await submit(await bak.refund(await raiseOf(bak, c2.id), 2n), backer.address);
-    expect((await raiseOf(bak, c2.id)).raise.raised).toBe(0n);
+    const backerBefore = await lovelaceAt(backer.address);
+    // The relayer's own pass picks it up and refunds it.
+    const pass = await relayOnce(
+      rel,
+      (built) => submit(built, relayer.address),
+      await chainTime(provider),
+      () => {},
+    );
+    expect(pass).toEqual({ done: 1, failed: 0 });
+    // Everything the backing held: 10 ADA plus its 2 ADA deposit.
+    expect(await lovelaceAt(backer.address)).toBe(backerBefore + 12n * ADA);
+    expect(await rel.backings(c2.id)).toEqual([]);
 
     // ---- A raise that misses its deadline refunds; pausing never blocks it ----
-    const shortDeadline = (await chainTime(provider)) + 60_000;
+    const shortDeadline = (await chainTime(provider)) + 90_000;
     const c3 = await biz.createRaise({
       goal: 100n * ADA,
       sharePrice: 10n * ADA,
@@ -208,11 +272,12 @@ const sha = (byte: string) => byte.repeat(32);
       docsHash: sha("77"),
     });
     await submit(c3.built, business.address);
+    expect((await raiseOf(bak, c3.id)).raise.minTarget).toBe(70n * ADA);
     await submit(await bak.back(await raiseOf(bak, c3.id), 1n), backer.address);
     // Too early to refund: valid only after the deadline, so the ledger refuses it now.
-    await expect(
-      (async () => submit(await bak.refund(await raiseOf(bak, c3.id), 1n), backer.address))(),
-    ).rejects.toThrow();
+    await fails(async () =>
+      submit(await rel.refund(await raiseOf(rel, c3.id), await rel.backings(c3.id)), relayer.address),
+    );
 
     // Pause: new money is refused, exits still work.
     const proposal = await settings.proposePaused(true);
@@ -220,10 +285,10 @@ const sha = (byte: string) => byte.repeat(32);
     await waitUntil(provider, proposal.applyAfter);
     await submit(await settings.apply(), business.address);
     expect((await settings.read()).paused).toBe(true);
-    await expect(bak.back(await raiseOf(bak, c3.id), 1n)).rejects.toThrow();
+    await fails(async () => submit(await bak.back(await raiseOf(bak, c3.id), 1n), backer.address));
 
     await waitUntil(provider, shortDeadline + 2_000);
-    await submit(await bak.refund(await raiseOf(bak, c3.id), 1n), backer.address);
-    expect((await raiseOf(bak, c3.id)).raise.raised).toBe(0n);
+    await submit(await rel.refund(await raiseOf(rel, c3.id), await rel.backings(c3.id)), relayer.address);
+    expect(await rel.backings(c3.id)).toEqual([]);
   }, 900_000);
 });

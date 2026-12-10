@@ -208,6 +208,9 @@ export type CenoteDeployment = {
   settings: SettingsDeployment;
   feeBps: number;
   feeAddress: string;
+  /** Shortest and longest a raise may run, in ms; default 7 and 90 days. */
+  minDurationMs?: number;
+  maxDurationMs?: number;
   /** Derived, for reference: the script hash and address. */
   policyId?: string;
   address?: string;
@@ -258,6 +261,8 @@ export async function createCenoteFromEnv(options: {
     settings: settings.ref,
     feeBps: deployment.feeBps,
     feeAddress: deployment.feeAddress,
+    minDurationMs: deployment.minDurationMs,
+    maxDurationMs: deployment.maxDurationMs,
   });
   return { contract, settings, wallet, provider, network };
 }
