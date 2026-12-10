@@ -1,0 +1,21 @@
+# Hosted site on Netlify (optional; the app also runs locally with `just app`).
+# The app is built locally (it needs the compiled validator) and deployed with
+# the Netlify CLI; see "Hosted site" in README.md.
+#
+# Server-side environment variables (set in the Netlify dashboard, never in git):
+#   DEMETER_API_KEY   the provider key the chain relay adds to requests
+#   CARDANO_NETWORK   preprod (the relay refuses mainnet)
+
+[build]
+  publish = "app/dist"
+  functions = "netlify/functions"
+
+[functions]
+  node_bundler = "esbuild"
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    Referrer-Policy = "no-referrer"
+    X-Frame-Options = "DENY"

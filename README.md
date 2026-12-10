@@ -55,6 +55,18 @@ Connect a CIP-30 wallet (Lace, Eternl and others) set to preprod. The app reads 
 
 To try it on a local devnet instead, start `just -f devnet/Justfile dev`, deploy with `just -f off-chain/Justfile deploy`, and set `VITE_INDEXER_URL=/yaci/api/v1/`. The app then offers two throwaway test wallets, so no real wallet is involved.
 
+## Hosted site (optional)
+
+The same app can run as a public site on Netlify (`netlify.toml`). Two small functions stand in for the local server: `netlify/functions/chain.mts` relays chain requests to Demeter and adds the provider key on the server, so the key never reaches a browser; `netlify/functions/blobs.mts` is the blob store on Netlify Blobs, with the same signed-upload check as the local one. The app is built locally, because it bundles the compiled validator:
+
+```bash
+npm --prefix netlify install
+sh app/scripts/build-hosted.sh          # fails if the provider key turns up in the build
+npx netlify-cli deploy --prod --dir app/dist --functions netlify/functions
+```
+
+Set `DEMETER_API_KEY` and `CARDANO_NETWORK=preprod` in the Netlify site's environment variables. The relay refuses mainnet.
+
 ## Preprod deployment
 
 Deployed on preprod on 2026-12-10 (`off-chain/cenote.json`, `off-chain/settings.json`).

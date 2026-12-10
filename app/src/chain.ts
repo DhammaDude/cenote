@@ -40,9 +40,13 @@ const indexerUrl =
     : indexerSetting;
 const demeterKey = (env.VITE_DEMETER_API_KEY ?? "").trim();
 // Same endpoint shape the off-chain CLI uses (off-chain/src/node.ts);
-// VITE_PROVIDER_URL overrides it with any Blockfrost-compatible endpoint.
+// VITE_PROVIDER_URL overrides it with any Blockfrost-compatible endpoint. A
+// path such as /api/chain is the hosted site's own relay, which adds the
+// provider key on the server so it never reaches the page.
+const providerSetting = (env.VITE_PROVIDER_URL ?? "").trim().replace(/\/+$/, "");
+const relayed = providerSetting.startsWith("/");
 const providerUrl =
-  (env.VITE_PROVIDER_URL ?? "").trim().replace(/\/+$/, "") ||
+  (relayed && typeof window !== "undefined" ? `${window.location.origin}${providerSetting}` : providerSetting) ||
   (demeterKey && deployment
     ? `https://${demeterKey}.cardano-${deployment.network}.blockfrost-m1.demeter.run/api/v0`
     : "");
@@ -53,7 +57,7 @@ export function configProblem(): string | null {
   if (deployment === null) {
     return "No deployment found. Run `just -f off-chain/Justfile deploy` first (see README).";
   }
-  if (!isDevnet && !/^https:\/\//.test(providerUrl)) {
+  if (!isDevnet && !relayed && !/^https:\/\//.test(providerUrl)) {
     return "Set VITE_DEMETER_API_KEY in app/.env.local (see app/.env.example).";
   }
   return null;
