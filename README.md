@@ -57,7 +57,7 @@ To try it on a local devnet instead, start `just -f devnet/Justfile dev`, deploy
 
 ## Hosted site (optional)
 
-The same app can run as a public site on Netlify (`netlify.toml`). Two small functions stand in for the local server: `netlify/functions/chain.mts` relays chain requests to Demeter and adds the provider key on the server, so the key never reaches a browser; `netlify/functions/blobs.mts` is the blob store on Netlify Blobs, with the same signed-upload check as the local one. The app is built locally, because it bundles the compiled validator:
+Live on preprod at https://cenote-app.netlify.app. The same app can run as a public site on Netlify (`netlify.toml`). Two small functions stand in for the local server: `netlify/functions/chain.mts` relays chain requests to Demeter and adds the provider key on the server, so the key never reaches a browser; `netlify/functions/blobs.mts` is the blob store on Netlify Blobs, with the same signed-upload check as the local one. The app is built locally, because it bundles the compiled validator:
 
 ```bash
 npm --prefix netlify install

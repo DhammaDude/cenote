@@ -9,7 +9,7 @@ Cardano DevX Hackathon 2026. Everything the judges need, in one place.
 | Team | Cenote |
 | Repository | https://github.com/DhammaDude/cenote |
 | Final commit SHA | to be filled in at submission (the head of `main` once pushed) |
-| Hosted URL (optional) | none yet |
+| Hosted URL (optional) | https://cenote-app.netlify.app (preprod) |
 
 ## Pitch (due 2026-12-15 18:00 UTC)
 

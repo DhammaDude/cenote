@@ -4,12 +4,18 @@
 // uploads need a fresh wallet signature over the files' fingerprints (Hearth's
 // upload check, app/server/uploadAuth.ts), come from the same origin, and are
 // rate limited per address and per IP (per function instance).
-import { createHash } from "node:crypto";
+import { createHash, webcrypto } from "node:crypto";
 
 import { getStore } from "@netlify/blobs";
 
 import { checkUploadRequest, parseHashList, RateLimiter } from "../../app/server/uploadAuth.ts";
 import { UPLOAD_MAX_BYTES } from "../../app/src/uploadMessage.ts";
+
+// The upload check hashes with Web Crypto (globalThis.crypto.subtle), which the
+// functions runtime may not expose globally; Node's own implementation is the same API.
+if (!(globalThis as { crypto?: unknown }).crypto) {
+  Object.defineProperty(globalThis, "crypto", { value: webcrypto, configurable: true });
+}
 
 const HASH = /^[0-9a-f]{64}$/;
 const perAddress = new RateLimiter(20, 60 * 60 * 1000);
