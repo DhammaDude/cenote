@@ -17,7 +17,7 @@ and app, with automated tests for every fix. An independent audit is planned.
   refuse a deposit until every backing has settled (see spec, known limits).
 - Clearer errors for deposits on raises that are not funded or have no shares yet.
 - Create form limits now match what the app accepts; duplicate list keys fixed;
-  decrypted documents are saved under a sanitised file name.
+  decrypted documents are saved under a sanitized file name.
 
 ### Security
 - The hosted chain relay forwards only the provider reads the app needs (deny by
