@@ -1,6 +1,6 @@
 # Cenote
 
-Investment crowdfunding on Cardano, for businesses raising money and for the people backing them. A business raises money by selling shares; backers receive share tokens; the business later deposits revenue payouts that share holders claim. The business's real financial documents stay confidential: they are encrypted in the business's browser and shared only with backers who sign the offering terms with their wallet and whom the business approves.
+Investment crowdfunding on Cardano, for businesses raising money and for the people backing them. A business raises money by selling shares; backers receive share tokens; the business pays them back under the deal it chose (a revenue share or a loan), and share holders claim each payment. The business's real financial documents stay confidential: they are encrypted in the business's browser and shared only with backers who sign the offering terms with their wallet and whom the business approves.
 
 Non-custodial throughout. Funds sit in one Aiken validator, never with an operator. Nobody, including the protocol owner, can move a backer's money except by the rules below.
 
@@ -13,7 +13,7 @@ Built for the Cardano DevX Hackathon 2026. Scaffolded with [cardano-init](https:
 3. **Documents.** A backer signs the terms on chain (an agreement UTxO holding their wallet-derived X25519 public key). The business approves by sealing the document key to that key. Only that backer can then decrypt the documents.
 4. **Lock, then settle.** Once backings reach the goal, or reach the minimum near the deadline, the raise is locked: no more backings, no taking back. Each backing then settles: the backer gets their share tokens, the business gets the money less a 3% protocol fee and a 0.25% relay fee (at least 1 ADA). These are the rules of our earlier crowdfunding app, Hearth, adapted for an investment raise.
 5. **Or refund.** If the minimum is not reached by the deadline, or the business cancels, every backing goes back to its backer in full. No fee.
-6. **Payouts.** The business deposits ADA per share. Each holder claims once per payout round; claiming moves their shares to the next round, so a claim can never repeat.
+6. **Pay backers back.** The business picks a deal when it creates the raise: a revenue share, with or without a cap, or a loan repaid in equal instalments, as interest only with the principal at the end, or in one payment at the end. The terms carry the rate, term and schedule; the contract records the total each share is owed and refuses any deposit that would go past it. Each payment is a deposit of ADA per share; each holder claims once per round, and claiming moves their shares to the next round, so a claim can never repeat. The app shows each raise as on schedule, behind or repaid. The contract cannot make a business pay; the schedule is the business's promise, and the page shows whether deposits keep up with it.
 
 **Relayer.** Locking, settling and refunding are open to anyone; the relayer (`just -f off-chain/Justfile relayer`) does them on its own, polling every 30 seconds. It holds no one's money, only a wallet that pays transaction fees, and every step it takes is checked in full by the contract. It refunds a missed raise 24 hours after the deadline; anyone can do it sooner from the app.
 
@@ -25,7 +25,7 @@ The full protocol, invariants and known limits are in [`spec/cenote.md`](spec/ce
 
 ```
 cenote/
-├── on-chain/     Aiken validator (validators/cenote.ak) and 97 checks, attacks included
+├── on-chain/     Aiken validator (validators/cenote.ak) and 108 checks, attacks included
 ├── off-chain/    TypeScript library (MeshJS) for every action, CLI, relayer, devnet end-to-end test
 ├── app/          Web app (Vite + React), any CIP-30 wallet; e2e/ drives it in a real browser
 ├── devnet/       Yaci DevKit local chain

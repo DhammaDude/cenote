@@ -23,7 +23,7 @@ Cardano DevX Hackathon 2026. Everything the judges need, in one place.
 | Public repo, created after kickoff, first commit by cardano-init | Commit 01af726, "chore: scaffold project with cardano-init" |
 | Uses cardano-init and contracts-library | Scaffold above; Settings from contracts-library parameterise the validator |
 | `just build` and `just test` pass, including the devnet end-to-end tests | Root `Justfile`; README "Build and test" |
-| Own validator tests | `on-chain/validators/cenote.test.ak` (97 checks, attacks included) |
+| Own validator tests | `on-chain/validators/cenote.test.ak` (108 checks, attacks included) |
 | Validators on preprod, addresses and policy IDs in the README | README "Preprod deployment" |
 | Frontend runs on preprod with one command, `.env.example`, provider key | `app/.env.example`, `just app` |
 | README lists team members and gives an overview | README "Team" and opening sections |

@@ -4,9 +4,12 @@ Cenote is community investment crowdfunding on Cardano. A business raises ADA
 from many backers. Each backing waits in its own UTxO until the raise either
 reaches its minimum target before its deadline (then every backing settles into
 share tokens for the backer and money for the business) or fails (then every
-backing is refunded in full). When the business earns
-revenue, it deposits a payout and every share token claims its slice, enforced
-by the contract. Before backing, a backer can sign the business's
+backing is refunded in full). The business then pays backers back under the
+deal its terms set: a revenue share (with or without a cap) or a loan (equal
+instalments, interest only with the principal at the end, or one payment at the
+end). Each payment is a deposit that every share token claims its slice of,
+enforced by the contract, and the contract never lets deposits go past the
+total the raise owes per share. Before backing, a backer can sign the business's
 confidentiality terms on chain and, once the business approves, read its
 financial documents, which stay encrypted for everyone else.
 
@@ -85,6 +88,8 @@ Raise {
   raised: Int,          -- lovelace settled so far (shares issued x share_price)
   status: Open | Funded | Cancelled,   -- Funded means locked: it succeeded
   rounds: Int,          -- payout rounds deposited so far
+  owed_per_share: Int,  -- lovelace owed per share in total; 0 = no total (uncapped revenue share)
+  paid_per_share: Int,  -- lovelace deposited per share so far, over all rounds
 }
 
 Backing { id, backer: Address, shares: Int }   -- backer: a key address
@@ -113,14 +118,14 @@ and those backings must be the only Cenote inputs.
 
 | Action | Who signs | When | Effect |
 |---|---|---|---|
-| Create | business | not paused; deadline `min_duration` to `max_duration` away | spend `seed`, mint `S++id`, lock the Raise with `raised = 0`, `Open`, `rounds = 0` |
+| Create | business | not paused; deadline `min_duration` to `max_duration` away; `owed_per_share` is 0 or at least `share_price` | spend `seed`, mint `S++id`, lock the Raise with `raised = 0`, `Open`, `rounds = 0`, `paid_per_share = 0` |
 | Back | anyone | not paused; raise `Open` (reference input); before the deadline | mint `B++id`; a new backing UTxO holding at least `shares * share_price + 2 ADA`; `0 < shares * share_price <= goal` |
 | CancelBacking | that backer's payment key | raise still `Open` | burn `B++id`; the backer takes the whole backing back |
 | Lock | anyone | `Open`; before the deadline | reference genuine backings of this raise adding up to at least `min_target`; status `Funded`; value unchanged |
 | Cancel | business | `Open` | status `Cancelled`; nothing else changes |
 | Settle | anyone | `Funded` | for each backing in the batch: `shares` round-`rounds` shares plus its deposit to the backer; mint those shares, burn the backing tokens; `raised += total`; at least `total - 3% - relay fee` to `business_address`, the 3% to `fee_address` |
 | Refund | anyone | `Cancelled`, or `Open` and the whole validity range after the deadline | each backing in the batch goes back, in full, to its backer; burn the backing tokens; the raise is unchanged |
-| Deposit(p) | business | not paused; `Funded`; some shares issued | `rounds += 1`; mint `P++id++r` for `r = old rounds`; create a payout UTxO holding at least `p * raised / share_price` lovelace |
+| Deposit(p) | business | not paused; `Funded`; some shares issued; `owed_per_share = 0` or `paid_per_share + p <= owed_per_share` | `rounds += 1`; `paid_per_share += p`; mint `P++id++r` for `r = old rounds`; create a payout UTxO holding at least `p * raised / share_price` lovelace |
 | Claim(n) | anyone | always | burn `n` round-r shares, mint `n` round-(r+1) shares, remove exactly `n * p` from the payout UTxO |
 | Sign | backer | raise not `Cancelled` | mint `A++id`, create an Agreement whose `terms_hash` equals the raise's (read as a reference input) |
 | Approve(k) | business of that raise | always | set `sealed_key = Some(k)` on one agreement; nothing else changes |
@@ -154,6 +159,9 @@ like any other.
    can be trapped by a pause.
 6. The business can never take backers' money before a raise succeeds, and can
    never stop a refund once a raise has failed or been cancelled.
+7. `paid_per_share` is the sum of every round's `per_share` and never exceeds
+   `owed_per_share` when one is set; a raise with `paid_per_share =
+   owed_per_share > 0` is repaid and takes no further deposits.
 
 ## 7. Confidential documents
 
@@ -181,6 +189,14 @@ the knowledge back. The confidentiality agreement they signed is the legal
 remedy; the chain is the proof of who signed what, and when.
 
 ## 8. Known limits (hackathon scope)
+
+- Deal terms (rate, term, schedule, revenue percentage) live in the terms
+  document, pinned on chain by `terms_hash`. The contract enforces the total
+  owed per share, not the schedule: it cannot make a business pay, or pay on
+  time. The app counts the schedule from the deadline and shows a raise as on
+  schedule, behind or repaid from the deposits it sees, and flags a raise whose
+  `owed_per_share` does not match its terms. Late fees, default handling and
+  collateral are future work; revenue figures are reported by the business.
 
 - Payouts are in ADA. Stablecoin payouts are future work.
 - Dust left in a payout UTxO after every share has claimed stays there.

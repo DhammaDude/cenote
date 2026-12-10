@@ -21,6 +21,7 @@ Show both halves: "Raise money for your business" and "Back a business you belie
 ## 3. A raise from the backer's side (60 seconds)
 
 - Open a demo raise. Point out the goal, the minimum target marker on the progress bar, the share price and the deadline.
+- Show the deal types: Ridgeline is an instalment loan (open its payment schedule), Harbourline interest only, Northfield a revenue share capped at 1.5 times, Nodewell an uncapped revenue share. The total owed per share is on chain, and deposits can never go past it.
 - Connect the test wallet. Back one share. Show the transaction confirm.
 - Take the backing back to show a backer can leave any time before the lock. Back again.
 
@@ -36,7 +37,7 @@ Show both halves: "Raise money for your business" and "Back a business you belie
 
 ## 6. Under the hood (30 seconds)
 
-- One Aiken validator with 97 checks, including attack tests.
+- One Aiken validator with 108 checks, including attack tests.
 - Each backing sits in its own UTxO, so many people can back at once.
 - `just build` and `just test` run everything, including a devnet end-to-end test and a real-browser test.
 - Deployed on preprod; addresses and policy IDs are in the README.

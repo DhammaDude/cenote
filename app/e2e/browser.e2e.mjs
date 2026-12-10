@@ -19,7 +19,7 @@ const APP = process.env.APP_URL ?? "http://127.0.0.1:5174";
 const TX_MS = 360_000; // the app itself gives a transaction up to 6 minutes
 const NAME = `E2E Bakery ${Date.now().toString(36)}`;
 const SECRET = `E2E FINANCIALS ${Math.random().toString(36).slice(2)}`;
-const EXPECTED_STEPS = 14;
+const EXPECTED_STEPS = 15;
 
 let pass = 0;
 let fail = 0;
@@ -119,7 +119,7 @@ try {
     backer = await party(browser, "backer", "B");
   });
 
-  await step("business creates a raise (terms public, document encrypted)", async () => {
+  await step("business creates a loan raise (terms public, document encrypted)", async () => {
     await biz.getByRole("button", { name: "Start a raise" }).first().click();
     const field = (label) => biz.locator("label.form-group", { hasText: label }).locator("input, textarea").first();
     await field("Business name").fill(NAME);
@@ -127,6 +127,11 @@ try {
     await field("Goal (ADA)").fill("30");
     await field("Share price (ADA)").fill("10");
     await field("Open for (days").fill("1");
+    await biz.locator("label.form-group", { hasText: "Deal type" }).locator("select").selectOption("single");
+    await field("Interest rate").fill("10");
+    await field("Term (months)").fill("12");
+    // 10 ADA a share at 10% simple for a year: 11 ADA owed per share.
+    await biz.getByText("is owed 11 ADA in total").waitFor({ timeout: 10_000 });
     await field("Offering terms").fill("Test terms: 5% of revenue, quarterly.");
     await biz
       .locator('input[type="file"]')
@@ -185,6 +190,12 @@ try {
     await until(biz, biz.getByRole("button", { name: "Deposit payout" }), "deposit form");
     await biz.getByLabel("ADA per share").fill("1");
     await tx(biz, "Deposit payout", "Deposit payout");
+  });
+
+  await step("the raise records the payment against what it owes", async () => {
+    await until(biz, biz.getByText("10 ADA per share left to pay"), "remaining owed");
+    await openRaise(backer);
+    await backer.getByText("Single-payment loan").first().waitFor({ timeout: 30_000 });
   });
 
   await step("backer decrypts the document and sees its exact contents", async () => {

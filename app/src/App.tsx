@@ -11,6 +11,7 @@ import {
   type PayoutUtxo,
   type Raise,
   type RaiseUtxo,
+  remainingPerShare,
   settlementFees,
 } from "cenote-off-chain";
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -27,6 +28,20 @@ import {
   installedWallets,
   isPaused,
 } from "./chain";
+import {
+  addMonths,
+  type Deal,
+  dealKind,
+  dealProblem,
+  dealSummary,
+  type Frequency,
+  FREQUENCY_LABEL,
+  loanSchedule,
+  owedPerShare,
+  type Repayment,
+  REPAYMENT_LABEL,
+  standing,
+} from "./deals";
 import { decryptDocument, deriveKeyPair, encryptDocument, type KeyPair, open, parseBundle, seal } from "./crypto";
 import { ada, lovelace, short, timeLeft } from "./format";
 import { useToast } from "./toast";
@@ -440,7 +455,7 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
               <span className="campaign-summary__meta mono">
                 {ada(backed)} / {ada(raise.goal)} ADA · {ada(raise.sharePrice)} per share
                 {raise.status === "open" ? ` · ${timeLeft(raise.deadline, now)}` : ""}
-                {t ? ` · ${t.revenueSharePct}% of revenue` : ""}
+                {t ? ` · ${dealKind(t.deal)}` : ""}
               </span>
             </button>
           );
@@ -540,6 +555,14 @@ function RaisePage(props: {
   const canLock = isOpen && beforeDeadline && backed >= r.minTarget;
   const refundable = r.status === "cancelled" || (isOpen && !beforeDeadline);
   const fees = settlementFees(r.goal, contract?.feeBps ?? deployment?.feeBps ?? 0);
+  const deal = state.terms?.deal;
+  const nextDue = (() => {
+    if (deal?.kind !== "loan") return null;
+    const st = standing(loanSchedule(r.sharePrice, deal), r.deadline, r.paidPerShare, r.owedPerShare, now);
+    if (st.state === "behind") return st.overdue;
+    if (st.state === "on_schedule" && st.next) return st.next.amount;
+    return null;
+  })();
 
   const parseShares = () => {
     if (!/^\d+$/.test(shares) || BigInt(shares) <= 0n) throw new Error("Enter a whole number of shares");
@@ -611,7 +634,7 @@ function RaisePage(props: {
             label={isOpen ? "Deadline" : "Payout rounds"}
             value={isOpen ? timeLeft(r.deadline, now) : String(r.rounds)}
           />
-          {t && <Stat label="Revenue share" value={`${t.revenueSharePct}% · ${t.payoutSchedule}`} />}
+          {t && <Stat label={dealKind(t.deal)} value={dealSummary(t.deal)} />}
         </div>
         <p className="muted mono" style={{ fontSize: "0.72rem" }}>
           Raise {r.id} · deadline {new Date(r.deadline).toLocaleString()}
@@ -630,6 +653,8 @@ function RaisePage(props: {
           </p>
         </details>
       )}
+
+      {t && <RepaymentCard raise={r} deal={t.deal} now={now} />}
 
       {!session && (
         <section className="card">
@@ -788,10 +813,17 @@ function RaisePage(props: {
               Open my documents
             </button>
           </div>
-          {r.status === "funded" && r.raised > 0n && (
+          {r.status === "funded" && r.raised > 0n && remainingPerShare(r) === 0n && (
+            <p className="muted">Your deposits have reached the total this raise owes per share. Nothing more is due.</p>
+          )}
+          {r.status === "funded" && r.raised > 0n && remainingPerShare(r) !== 0n && (
             <div className="btn-row">
               <input value={perShare} onChange={(e) => setPerShare(e.target.value)} style={{ width: "7rem" }} aria-label="ADA per share" />
-              <span className="muted">ADA per share, for {(r.raised / r.sharePrice).toString()} shares</span>
+              <span className="muted">
+                ADA per share, for {(r.raised / r.sharePrice).toString()} shares
+                {nextDue !== null ? ` (next payment due: ${ada(nextDue)} ADA per share)` : ""}
+                {remainingPerShare(r) !== null ? ` · ${ada(remainingPerShare(r)!)} ADA per share left to pay` : ""}
+              </span>
               <button
                 type="button"
                 className="primary"
@@ -815,6 +847,76 @@ function RaisePage(props: {
         </section>
       )}
     </>
+  );
+}
+
+/** What the raise owes backers, what it has paid, and whether it is on schedule. */
+function RepaymentCard({ raise, deal, now }: { raise: Raise; deal: Deal; now: number }) {
+  const expected = owedPerShare(raise.sharePrice, deal);
+  // The terms are pinned by their hash, but the owed total is the business's own entry: check they agree.
+  const mismatch = expected !== raise.owedPerShare;
+  const schedule = deal.kind === "loan" ? loanSchedule(raise.sharePrice, deal) : [];
+  const st = deal.kind === "loan" ? standing(schedule, raise.deadline, raise.paidPerShare, raise.owedPerShare, now) : null;
+  const funded = raise.status === "funded";
+  const line = (() => {
+    if (raise.owedPerShare > 0n && raise.paidPerShare >= raise.owedPerShare) {
+      return "Repaid: deposits have reached the total the terms set per share.";
+    }
+    if (!funded || !st) return null;
+    if (st.state === "behind") {
+      return `Behind: ${ada(st.overdue)} ADA per share was due by ${new Date(st.since).toLocaleDateString()} and has not been deposited.`;
+    }
+    if (st.state === "on_schedule" && st.next) {
+      return `On schedule. Next payment: ${ada(st.next.amount)} ADA per share by ${new Date(st.next.due).toLocaleDateString()}.`;
+    }
+    return null;
+  })();
+  return (
+    <section className="card stack">
+      <h2 style={{ margin: 0 }}>What backers get back</h2>
+      <p className="muted">{dealSummary(deal)}.</p>
+      <div className="stat-grid">
+        <Stat label="Paid per share" value={`${ada(raise.paidPerShare)} ADA`} />
+        <Stat
+          label="Owed per share"
+          value={raise.owedPerShare > 0n ? `${ada(raise.owedPerShare)} ADA` : "No total set"}
+        />
+      </div>
+      {line && <p className={st?.state === "behind" ? "error" : "muted"}>{line}</p>}
+      {mismatch && (
+        <p className="error">
+          The total recorded on chain ({ada(raise.owedPerShare)} ADA per share) does not match these terms (
+          {ada(expected)} ADA per share). Treat this raise with caution.
+        </p>
+      )}
+      {schedule.length > 0 && (
+        <details>
+          <summary>Payment schedule per share, counted from the deadline</summary>
+          <table className="schedule">
+            <thead>
+              <tr>
+                <th>Due</th>
+                <th>ADA per share</th>
+              </tr>
+            </thead>
+            <tbody>
+              {schedule.map((p) => (
+                <tr key={p.month}>
+                  <td>{new Date(addMonths(raise.deadline, p.month)).toLocaleDateString()}</td>
+                  <td className="mono">{ada(p.amount)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </details>
+      )}
+      <p className="muted" style={{ fontSize: "0.82rem" }}>
+        {deal.kind === "loan"
+          ? "The contract never lets deposits go past the total owed, and records every payment. It cannot make the business pay or pay on time: the schedule is the business's promise, and this page shows whether deposits keep up with it."
+          : "Revenue figures are reported by the business and not checked on chain. The contract records every payout" +
+            (deal.capMultiple === null ? "." : " and stops them at the cap.")}
+      </p>
+    </section>
   );
 }
 
@@ -862,8 +964,12 @@ function CreateRaise(props: {
   const [form, setForm] = useState({
     name: "",
     summary: "",
+    dealType: "revenue" as "revenue" | Repayment,
     revenueSharePct: "5",
-    payoutSchedule: "quarterly",
+    capMultiple: "1.5",
+    frequency: "quarterly" as Frequency,
+    annualRatePct: "10",
+    termMonths: "24",
     terms: "",
     confidentiality: DEFAULT_CONFIDENTIALITY,
     goal: "1000",
@@ -881,6 +987,47 @@ function CreateRaise(props: {
     }
   })();
   const set = (k: keyof typeof form) => (e: { target: { value: string } }) => setForm({ ...form, [k]: e.target.value });
+
+  const deal: Deal =
+    form.dealType === "revenue"
+      ? {
+          kind: "revenue",
+          revenueSharePct: Number(form.revenueSharePct),
+          frequency: form.frequency,
+          capMultiple: form.capMultiple.trim() === "" ? null : Number(form.capMultiple),
+        }
+      : {
+          kind: "loan",
+          repayment: form.dealType,
+          annualRatePct: Number(form.annualRatePct),
+          termMonths: Number(form.termMonths),
+          frequency: form.frequency,
+        };
+  const problem = dealProblem(deal);
+  const preview = (() => {
+    if (problem) return problem;
+    let price: bigint;
+    try {
+      price = lovelace(form.price);
+    } catch {
+      return "Enter a share price to see what each share is owed.";
+    }
+    if (price === 0n) return "Enter a share price to see what each share is owed.";
+    const owed = owedPerShare(price, deal);
+    if (deal.kind === "revenue") {
+      return owed === 0n
+        ? `Each ${ada(price)} ADA share receives ${deal.revenueSharePct}% of revenue, split across all shares, with no end date.`
+        : `Each ${ada(price)} ADA share receives revenue payouts until it has been paid ${ada(owed)} ADA in total.`;
+    }
+    const s = loanSchedule(price, deal);
+    const first = s[0]!;
+    return (
+      `Each ${ada(price)} ADA share is owed ${ada(owed)} ADA in total: ` +
+      (deal.repayment === "single"
+        ? `one payment ${deal.termMonths} months after the deadline.`
+        : `${s.length} payments, the first ${ada(first.amount)} ADA, ${FREQUENCY_LABEL[deal.frequency]} from the deadline.`)
+    );
+  })();
 
   const submit = async () => {
     let createdId = "";
@@ -903,8 +1050,7 @@ function CreateRaise(props: {
         if (!Number.isFinite(days) || ms < min + 10 * 60_000 || ms > max) {
           throw new Error(`The deadline must be ${days_(min)} to ${days_(max)} days away`);
         }
-        const share = Number(form.revenueSharePct);
-        if (!Number.isFinite(share) || share <= 0 || share > 100) throw new Error("Revenue share must be 0 to 100%");
+        if (problem) throw new Error(problem);
 
         const ownKeys = await props.ensureKeys();
         const bytes = new Uint8Array(await file.arrayBuffer());
@@ -912,11 +1058,10 @@ function CreateRaise(props: {
         if (bytes.length > 1_900_000) throw new Error("The document must be under 1.9 MB");
         const { bundle } = encryptDocument({ name: file.name, type: file.type, bytes }, ownKeys);
         const terms = termsFile({
-          v: 1,
+          v: 2,
           name: form.name.trim(),
           summary: form.summary.trim(),
-          revenueSharePct: share,
-          payoutSchedule: form.payoutSchedule.trim(),
+          deal,
           terms: form.terms.trim(),
           confidentiality: form.confidentiality.trim(),
         });
@@ -930,6 +1075,7 @@ function CreateRaise(props: {
           deadline,
           termsHash: termsHash!,
           docsHash: docsHash!,
+          owedPerShare: owedPerShare(price, deal),
         });
         createdId = id;
         return built;
@@ -945,7 +1091,7 @@ function CreateRaise(props: {
         Backers buy shares in your raise. If backings reach your minimum by the deadline, the raise succeeds: the money
         comes to your wallet as each backing settles, less the {(deployment?.feeBps ?? 0) / 100}% protocol fee and a
         0.25% relay fee (at least 1 ADA a settlement). It stops taking backings once your goal is reached. If it misses,
-        every backer is refunded in full and you pay nothing. Later you deposit revenue payouts that share holders claim.
+        every backer is refunded in full and you pay nothing. Later you deposit payouts, revenue or loan repayments, that share holders claim.
         Your financial documents are encrypted in this browser and shared only with backers who sign your terms and
         whom you approve.
       </p>
@@ -970,13 +1116,59 @@ function CreateRaise(props: {
           Open for (days, {days_(durations.min)} to {days_(durations.max)})
           <input value={form.days} onChange={set("days")} inputMode="decimal" />
         </label>
-        <label className="form-group">
-          Revenue share (%) <input value={form.revenueSharePct} onChange={set("revenueSharePct")} inputMode="decimal" />
-        </label>
-        <label className="form-group">
-          Payout schedule <input value={form.payoutSchedule} onChange={set("payoutSchedule")} />
-        </label>
       </div>
+      <h2 style={{ margin: "0.5rem 0 0" }}>What backers get back</h2>
+      <div className="form-grid">
+        <label className="form-group">
+          Deal type
+          <select value={form.dealType} onChange={set("dealType")}>
+            <option value="revenue">Revenue share</option>
+            <option value="instalments">Loan, repaid in equal instalments</option>
+            <option value="interest_only">Loan, interest only, principal at the end</option>
+            <option value="single">Loan, repaid in one payment at the end</option>
+          </select>
+        </label>
+        {form.dealType === "revenue" ? (
+          <>
+            <label className="form-group">
+              Revenue share (%) <input value={form.revenueSharePct} onChange={set("revenueSharePct")} inputMode="decimal" />
+            </label>
+            <label className="form-group">
+              Cap (times the share price; blank for no cap)
+              <input value={form.capMultiple} onChange={set("capMultiple")} inputMode="decimal" />
+            </label>
+          </>
+        ) : (
+          <>
+            <label className="form-group">
+              Interest rate (% a year, simple)
+              <input value={form.annualRatePct} onChange={set("annualRatePct")} inputMode="decimal" />
+            </label>
+            <label className="form-group">
+              Term (months) <input value={form.termMonths} onChange={set("termMonths")} inputMode="numeric" />
+            </label>
+          </>
+        )}
+        {form.dealType !== "single" && (
+          <label className="form-group">
+            {form.dealType === "revenue" ? "Payouts" : "Payments"}
+            <select value={form.frequency} onChange={set("frequency")}>
+              {(Object.keys(FREQUENCY_LABEL) as Frequency[]).map((f) => (
+                <option key={f} value={f}>
+                  {FREQUENCY_LABEL[f]}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
+      <p className={problem ? "error" : "muted"}>{preview}</p>
+      {form.dealType !== "revenue" && (
+        <p className="muted" style={{ fontSize: "0.82rem" }}>
+          The total owed per share is recorded on chain: deposits can never go past it, and the raise shows as repaid
+          once they reach it. Payments are counted from the raise deadline. Repayment: {REPAYMENT_LABEL[form.dealType]}.
+        </p>
+      )}
       <label className="form-group">
         Offering terms (public)
         <textarea value={form.terms} onChange={set("terms")} rows={6} />
