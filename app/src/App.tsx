@@ -348,11 +348,11 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
   return (
     <>
       <section className="card hero">
-        <h1>Raise from the people who believe in you. Back the businesses you believe in.</h1>
+        <h1>Decentralized capital for real businesses. Raise on-chain, back on-chain, share the revenue.</h1>
         <p className="muted">
-          Cenote is investment crowdfunding on Cardano, for businesses raising money and for the people backing them.
-          Funds sit in the contract, never with us, and a business's real financials are shared only with backers it
-          approves.
+          Cenote is an investment crowdfunding protocol on Cardano. Every backing is held by a smart contract, never by
+          us, and moves only under the raise's rules. A business's financials are encrypted client-side and shared only
+          with backers it approves.
         </p>
         <div className="audience-grid">
           <div className="audience">
