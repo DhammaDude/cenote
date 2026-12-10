@@ -61,13 +61,13 @@ Deployed on preprod on 2026-12-10 (`off-chain/cenote.json`, `off-chain/settings.
 
 | | |
 |---|---|
-| Cenote script address | `addr_test1wpcc3nea9a9fqsmylzjnf3m2er3rnhxps7utng4hsuk3f3cc6v50n` |
-| Cenote policy id (raise, backing, share, payout and agreement tokens) | `7188cf3d2f4a904364f8a534c76ac8e239dcc187b8b9a2b7872d14c7` |
-| Deploy transaction | `5753d363f136c6661d6b9e22412e15cb4750521aa87ea7e3678e09206e530728` |
+| Cenote script address | `addr_test1wrnkp6c50efzam32kk77r2ps9ujsnwn3dqh52vmrm7w66gqc739tu` |
+| Cenote policy id (raise, backing, share, payout and agreement tokens) | `e760eb147e522eee2ab5bde1a8302f2509ba71682f453363df9dad20` |
+| Deploy transaction | `4851a3b3a176b5f4d8b22ce10fbd3682a5434b60619eda97ad1760bf42835742` |
 | Protocol fee | 300 bps (3%), on settled backings |
 | Deadlines | 7 to 90 days |
 
-A smoke-test raise ran its full lifecycle on preprod: create, back, take back, back again, a relayer pass locking it, a relayer pass settling it, deposit and claim. Raise id `de51b0acfe26d661ee4ca06f28a5c3c9cb802e72bebcd58cc0c03fee`. The open raises on the page are fictional demos.
+A smoke-test raise, set up as a 10% single-payment loan (11 ADA owed per 10 ADA share), ran its full lifecycle on preprod: create, back, take back, back again, a relayer pass locking it, a relayer pass settling it, a 1 ADA deposit and its claim, a 10 ADA deposit that repaid it in full, and a further deposit refused. Raise id `522d9635c7b645143b2f5af724893651754a226ba1b44952f550af11`. The open raises on the page are fictional demos.
 
 To deploy your own instance, use a funded preprod wallet (`MNEMONIC` and `DEMETER_API_KEY` in `off-chain/.env.local`, `CARDANO_NETWORK=preprod` in `.env`):
 
