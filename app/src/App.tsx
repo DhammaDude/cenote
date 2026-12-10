@@ -2,7 +2,8 @@ import type { BuiltTx } from "@meshsdk/core";
 import { AGREEMENT_ADA, type AgreementUtxo, type CenoteContract, type PayoutUtxo, type RaiseUtxo } from "cenote-off-chain";
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { getBlob, getTerms, putBlob, putTerms, type Terms } from "./blobs";
+import { getBlob, getTerms, putBlobs, termsFile, type Terms } from "./blobs";
+import { CenoteMark } from "./CenoteMark";
 import {
   chain,
   chainNow,
@@ -16,8 +17,11 @@ import {
 } from "./chain";
 import { decryptDocument, deriveKeyPair, encryptDocument, type KeyPair, open, parseBundle, seal } from "./crypto";
 import { ada, lovelace, short, timeLeft } from "./format";
+import { useToast } from "./toast";
 
-type Session = { api: Cip30Api; walletName: string; keyHash: string; contract: CenoteContract };
+type Session = { api: Cip30Api; walletName: string; keyHash: string; address: string; contract: CenoteContract };
+type View = { page: "list" } | { page: "raise"; id: string } | { page: "create" };
+type Run = (label: string, build: () => Promise<BuiltTx>, after?: () => void) => Promise<void>;
 
 // ------------------------------- helpers -------------------------------------
 
@@ -42,46 +46,54 @@ function errorText(err: unknown): string {
   return String(err);
 }
 
+function useNow(tick: number) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    chainNow().then(setNow, () => {});
+  }, [tick]);
+  return now;
+}
+
+const pct = (raised: bigint, goal: bigint) => (goal === 0n ? 0 : Number((raised * 100n) / goal));
+
 // --------------------------------- app ---------------------------------------
 
 export function App() {
   const problem = configProblem();
+  const { addToast } = useToast();
   const [session, setSession] = useState<Session | null>(null);
   const [keys, setKeys] = useState<KeyPair | null>(null);
-  const [view, setView] = useState<{ page: "list" } | { page: "raise"; id: string } | { page: "create" }>({
-    page: "list",
-  });
+  const [view, setView] = useState<View>({ page: "list" });
   const [busy, setBusy] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
   const [tick, setTick] = useState(0);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
+  const network = deployment?.network;
 
-  /** Sign, submit and wait for a transaction, reporting progress. */
-  const run = useCallback(
-    async (label: string, build: () => Promise<BuiltTx>, after?: () => void) => {
+  /** Sign, submit and wait for a transaction, reporting progress as toasts. */
+  const run: Run = useCallback(
+    async (label, build, after) => {
       setBusy(label);
-      setNotice(null);
       try {
         const built = await build();
         await built.sign();
         await built.submit();
-        setBusy(`${label}: waiting for the chain`);
+        addToast({ type: "info", message: `${label}: submitted, waiting for the chain`, txHash: built.txHash, network });
         await confirmed(built.txHash);
-        setNotice({ kind: "ok", text: `${label}: done (tx ${short(built.txHash)})` });
+        addToast({ type: "success", message: `${label}: confirmed`, txHash: built.txHash, network });
         after?.();
         refresh();
         // Wallets and indexers can lag a block behind; look again shortly.
         setTimeout(refresh, 12_000);
       } catch (err) {
-        setNotice({ kind: "error", text: `${label}: ${errorText(err)}` });
+        addToast({ type: "error", message: `${label}: ${errorText(err)}`, duration: 12_000 });
       } finally {
         setBusy(null);
       }
     },
-    [refresh],
+    [addToast, network, refresh],
   );
 
-  /** The wallet's document key pair; asks the wallet to sign a message once. */
+  /** The wallet's document key pair; asks the wallet to sign a message once per device. */
   const ensureKeys = useCallback(async (): Promise<KeyPair> => {
     if (keys) return keys;
     if (!session) throw new Error("Connect a wallet first");
@@ -90,115 +102,150 @@ export function App() {
     return derived;
   }, [keys, session]);
 
-  if (problem) {
-    return (
-      <main className="shell">
-        <Header session={null} onConnect={() => {}} onHome={() => {}} />
-        <p className="notice error">{problem}</p>
-      </main>
-    );
-  }
-
   const connect = async (id: string, name: string) => {
-    setNotice(null);
     try {
       const api = await enableWallet(id);
       const contract = await contractFor(api);
-      setSession({ api, walletName: name, keyHash: await contract.walletKeyHash(), contract });
+      setSession({ api, walletName: name, keyHash: await contract.walletKeyHash(), address: await api.getChangeAddress(), contract });
       setKeys(null);
     } catch (err) {
-      setNotice({ kind: "error", text: errorText(err) });
+      addToast({ type: "error", message: errorText(err), duration: 12_000 });
     }
   };
 
   return (
-    <main className="shell">
-      <Header session={session} onConnect={connect} onHome={() => setView({ page: "list" })} />
-      {busy && <p className="notice busy">{busy}...</p>}
-      {notice && <p className={`notice ${notice.kind}`}>{notice.text}</p>}
-      {view.page === "list" && (
-        <RaiseList
-          tick={tick}
-          onOpen={(id) => setView({ page: "raise", id })}
-          onCreate={session ? () => setView({ page: "create" }) : null}
-        />
-      )}
-      {view.page === "create" && session && (
-        <CreateRaise
-          session={session}
-          ensureKeys={ensureKeys}
-          busy={busy !== null}
-          onCreated={(id) => setView({ page: "raise", id })}
-          run={run}
-          setNotice={setNotice}
-        />
-      )}
-      {view.page === "raise" && (
-        <RaisePage
-          id={view.id}
-          tick={tick}
-          session={session}
-          ensureKeys={ensureKeys}
-          busy={busy !== null}
-          run={run}
-          setNotice={setNotice}
-        />
-      )}
-      <footer>
-        Cenote on {deployment?.network}. Non-custodial: funds sit in the Cenote script, never with an operator.
-        Protocol fee {(deployment?.feeBps ?? 0) / 100}% of a completed raise.
-      </footer>
-    </main>
+    <div className="app-shell">
+      <div className="waterlight" aria-hidden="true" />
+      <Nav session={session} onConnect={connect} onHome={() => setView({ page: "list" })} />
+      <main className="container stack">
+        {problem ? (
+          <section className="card config-error">
+            <p className="error">{problem}</p>
+          </section>
+        ) : (
+          <>
+            {busy && (
+              <section className="card">
+                <p className="muted">
+                  <span className="spinner" aria-hidden="true" /> {busy}...
+                </p>
+              </section>
+            )}
+            {view.page === "list" && (
+              <RaiseList
+                tick={tick}
+                onOpen={(id) => setView({ page: "raise", id })}
+                onCreate={session ? () => setView({ page: "create" }) : null}
+              />
+            )}
+            {view.page === "create" && session && (
+              <CreateRaise
+                session={session}
+                ensureKeys={ensureKeys}
+                busy={busy !== null}
+                onCreated={(id) => setView({ page: "raise", id })}
+                run={run}
+              />
+            )}
+            {view.page === "raise" && (
+              <RaisePage
+                id={view.id}
+                tick={tick}
+                session={session}
+                ensureKeys={ensureKeys}
+                busy={busy !== null}
+                run={run}
+                onBack={() => setView({ page: "list" })}
+              />
+            )}
+          </>
+        )}
+        <p className="footer-note">
+          Cenote on {network ?? "an unknown network"} · non-custodial: funds sit in the Cenote script, never with an operator ·
+          protocol fee {(deployment?.feeBps ?? 0) / 100}% of a completed raise · an Anarchologic Labs app
+        </p>
+      </main>
+    </div>
   );
 }
 
-// -------------------------------- header -------------------------------------
+// --------------------------------- nav ---------------------------------------
 
-function Header(props: {
-  session: Session | null;
-  onConnect: (id: string, name: string) => void;
-  onHome: () => void;
-}) {
+function Nav(props: { session: Session | null; onConnect: (id: string, name: string) => void; onHome: () => void }) {
   const wallets = useMemo(() => (typeof window === "undefined" ? [] : installedWallets()), []);
+  const [walletId, setWalletId] = useState(wallets[0]?.id ?? "");
+  const [connecting, setConnecting] = useState(false);
   const [paused, setPaused] = useState<boolean | null>(null);
   useEffect(() => {
     if (configProblem()) return;
     isPaused().then(setPaused, () => setPaused(null));
   }, []);
+
   return (
-    <header>
-      <button className="brand" onClick={props.onHome}>
-        Cenote
-      </button>
-      <span className="tag">Invest in businesses. Share in their revenue.</span>
-      {paused && <span className="paused">New raises and backing are paused</span>}
-      <span className="spacer" />
-      {props.session ? (
-        <span className="wallet">
-          {props.session.walletName} · {short(props.session.keyHash, 6)}
+    <header className="nav">
+      <a
+        href="/"
+        className="brand-lockup"
+        style={{ textDecoration: "none", color: "inherit" }}
+        onClick={(e) => {
+          e.preventDefault();
+          props.onHome();
+        }}
+      >
+        <CenoteMark animated />
+        <span className="brand-stack">
+          <span className="brand-word">Cenote</span>
+          <span className="brand-tag">Invest in what you know</span>
         </span>
-      ) : wallets.length === 0 ? (
-        <span className="wallet">No Cardano wallet found (install one, such as Lace)</span>
-      ) : (
-        wallets.map((w) => (
-          <button key={w.id} onClick={() => props.onConnect(w.id, w.name)}>
-            {w.icon && <img src={w.icon} alt="" width={16} height={16} />} Connect {w.name}
-          </button>
-        ))
-      )}
+      </a>
+      <div className="nav-actions">
+        {paused && <span className="badge badge--expired">New money paused</span>}
+        {props.session ? (
+          <div className="wallet-connected" title={props.session.address}>
+            <span className="wallet-dot" aria-hidden="true" />
+            <span>
+              {props.session.walletName} · {short(props.session.keyHash, 5)}
+            </span>
+          </div>
+        ) : (
+          <div className="wallet-nav">
+            <select value={walletId} onChange={(e) => setWalletId(e.target.value)} disabled={connecting}>
+              {wallets.length === 0 && <option value="">No wallet found</option>}
+              {wallets.map((w) => (
+                <option key={w.id} value={w.id}>
+                  {w.name}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={!walletId || connecting}
+              onClick={async () => {
+                const w = wallets.find((x) => x.id === walletId);
+                if (!w) return;
+                setConnecting(true);
+                await props.onConnect(w.id, w.name);
+                setConnecting(false);
+              }}
+            >
+              {connecting && <span className="spinner" aria-hidden="true" />}
+              Connect
+            </button>
+          </div>
+        )}
+      </div>
     </header>
   );
 }
 
 // ------------------------------ raise list -----------------------------------
 
-function useNow(tick: number) {
-  const [now, setNow] = useState(Date.now());
-  useEffect(() => {
-    chainNow().then(setNow, () => {});
-  }, [tick]);
-  return now;
-}
+const HOW = [
+  ["Raise", "A business sets a goal, a share price and a deadline. Its financial documents are encrypted in its own browser."],
+  ["Back", "Backers buy shares in ADA. The money waits in the contract; if the goal is missed, every backer refunds in full."],
+  ["Read the books", "A backer signs the business's confidentiality terms with their wallet. Once approved, only they can open the documents."],
+  ["Share revenue", "The business deposits payouts per share. Holders claim their part; the contract stops anyone claiming twice."],
+] as const;
 
 function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate: (() => void) | null }) {
   const [raises, setRaises] = useState<RaiseUtxo[] | null>(null);
@@ -225,41 +272,80 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
   }, [props.tick]);
 
   return (
-    <section>
-      <div className="row">
-        <h1>Raises</h1>
-        <span className="spacer" />
-        {props.onCreate && <button onClick={props.onCreate}>Start a raise</button>}
+    <>
+      <section className="card hero">
+        <h1>Invest in businesses you believe in. Share in their revenue.</h1>
+        <p className="muted">
+          Cenote is investment crowdfunding on Cardano. Funds sit in the contract, never with us, and a business's real
+          financials are shared only with backers it approves.
+        </p>
+        <div className="how-grid">
+          {HOW.map(([title, text], i) => (
+            <div className="how-step" key={title}>
+              <span className="how-step__n">Step {i + 1}</span>
+              <h3>{title}</h3>
+              <p>{text}</p>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      <div className="section-heading">
+        <h2>Open raises</h2>
+        {props.onCreate ? (
+          <button type="button" className="primary" onClick={props.onCreate}>
+            Start a raise
+          </button>
+        ) : (
+          <span className="muted">Connect a wallet to start a raise</span>
+        )}
       </div>
-      {error && <p className="notice error">{error}</p>}
-      {raises === null && !error && <p>Loading raises...</p>}
-      {raises?.length === 0 && <p>No raises yet. Connect a wallet and start the first one.</p>}
-      <div className="cards">
+
+      {error && (
+        <section className="card">
+          <p className="error">{error}</p>
+        </section>
+      )}
+      {raises === null && !error && (
+        <section className="card">
+          <p className="muted">
+            <span className="spinner" aria-hidden="true" /> Reading raises from the chain...
+          </p>
+        </section>
+      )}
+      {raises?.length === 0 && (
+        <section className="card empty-state">
+          <p className="muted">No raises yet. Connect a wallet and start the first one.</p>
+        </section>
+      )}
+      <div className="raise-grid">
         {raises?.map(({ raise }) => {
           const t = terms[raise.id];
-          const pct = Number((raise.raised * 100n) / raise.goal);
+          const status = raise.status === "open" && now >= raise.deadline ? "closed" : raise.status;
           return (
-            <button key={raise.id} className="card" onClick={() => props.onOpen(raise.id)}>
-              <strong>{t?.name ?? `Raise ${short(raise.id)}`}</strong>
-              <span>{t?.summary ?? "Terms not found in the store"}</span>
-              <div className="bar">
-                <div style={{ width: `${pct}%` }} />
-              </div>
-              <span>
-                {ada(raise.raised)} of {ada(raise.goal)} ADA · {raise.status === "open" ? timeLeft(raise.deadline, now) : raise.status}
+            <button type="button" key={raise.id} className="card raise-card" onClick={() => props.onOpen(raise.id)}>
+              <span className="campaign-summary__top">
+                <span className="campaign-summary__title">{t?.name ?? `Raise ${short(raise.id)}`}</span>
+                <span className={`badge badge--${status === "closed" ? "expired" : status}`}>{status}</span>
+              </span>
+              <span className="muted">{t?.summary ?? "Terms not published in this store"}</span>
+              <span className="progress-track progress-track--thin">
+                <span className="progress-fill" style={{ width: `${pct(raise.raised, raise.goal)}%` }} />
+              </span>
+              <span className="campaign-summary__meta mono">
+                {ada(raise.raised)} / {ada(raise.goal)} ADA · {ada(raise.sharePrice)} per share
+                {raise.status === "open" ? ` · ${timeLeft(raise.deadline, now)}` : ""}
+                {t ? ` · ${t.revenueSharePct}% of revenue` : ""}
               </span>
             </button>
           );
         })}
       </div>
-    </section>
+    </>
   );
 }
 
 // ------------------------------ raise page -----------------------------------
-
-type Run = (label: string, build: () => Promise<BuiltTx>, after?: () => void) => Promise<void>;
-type SetNotice = (n: { kind: "ok" | "error"; text: string } | null) => void;
 
 function RaisePage(props: {
   id: string;
@@ -268,9 +354,10 @@ function RaisePage(props: {
   ensureKeys: () => Promise<KeyPair>;
   busy: boolean;
   run: Run;
-  setNotice: SetNotice;
+  onBack: () => void;
 }) {
   const { id, session, run } = props;
+  const { addToast } = useToast();
   const [state, setState] = useState<{
     raise: RaiseUtxo | undefined;
     payouts: PayoutUtxo[];
@@ -294,30 +381,58 @@ function RaisePage(props: {
         raise ? getTerms(raise.raise.termsHash).catch(() => null) : Promise.resolve(null),
       ]);
       if (live) setState({ raise, payouts, agreements, shares: walletShares, terms });
-    })().catch((err) => live && props.setNotice({ kind: "error", text: errorText(err) }));
+    })().catch((err) => live && addToast({ type: "error", message: errorText(err) }));
     return () => {
       live = false;
     };
-  }, [id, session, props.tick]);
+  }, [id, session, props.tick, addToast]);
 
-  if (state === null) return <p>Loading...</p>;
-  if (!state.raise) return <p>This raise is closed or does not exist.</p>;
+  const back = (
+    <div>
+      <button type="button" onClick={props.onBack}>
+        Back to raises
+      </button>
+    </div>
+  );
+
+  if (state === null)
+    return (
+      <>
+        {back}
+        <section className="card">
+          <p className="muted">
+            <span className="spinner" aria-hidden="true" /> Loading the raise...
+          </p>
+        </section>
+      </>
+    );
+  if (!state.raise)
+    return (
+      <>
+        {back}
+        <section className="card">
+          <p className="muted">This raise is closed or does not exist.</p>
+        </section>
+      </>
+    );
 
   const r = state.raise.raise;
   const raiseUtxo = state.raise;
   const contract = session?.contract;
   const isBusiness = session?.keyHash === r.business;
-  const open_ = r.status === "open";
+  const isOpen = r.status === "open";
   const beforeDeadline = now < r.deadline;
   const totalShares = r.goal / r.sharePrice;
   const sold = r.raised / r.sharePrice;
   const mine = state.agreements.find((a) => a.agreement.backer === session?.keyHash);
   const pending = state.agreements.filter((a) => a.agreement.sealedKey === null);
   const round0 = state.shares.get(0) ?? 0n;
-  const refundable = r.status === "cancelled" || (open_ && !beforeDeadline && r.raised < r.goal);
+  const refundable = r.status === "cancelled" || (isOpen && !beforeDeadline && r.raised < r.goal);
+  const status = isOpen && !beforeDeadline ? "closed" : r.status;
 
   const parseShares = () => {
     if (!/^\d+$/.test(shares) || BigInt(shares) <= 0n) throw new Error("Enter a whole number of shares");
+    if (BigInt(shares) > totalShares - sold) throw new Error(`Only ${totalShares - sold} share(s) left`);
     return BigInt(shares);
   };
 
@@ -334,15 +449,13 @@ function RaisePage(props: {
     });
 
   const readDocs = async () => {
-    props.setNotice(null);
     try {
       const sealed = isBusiness ? null : mine?.agreement.sealedKey;
       const ownKeys = await props.ensureKeys();
       const bundle = await getBlob(r.docsHash);
       if (!bundle) throw new Error("The documents are missing from the store");
       const doc = parseBundle(bundle);
-      const docKey = open(sealed ?? doc.owner, ownKeys);
-      const plain = decryptDocument(doc, docKey);
+      const plain = decryptDocument(doc, open(sealed ?? doc.owner, ownKeys));
       const url = URL.createObjectURL(new Blob([new Uint8Array(plain)], { type: doc.type }));
       const a = document.createElement("a");
       a.href = url;
@@ -350,166 +463,182 @@ function RaisePage(props: {
       a.click();
       setTimeout(() => URL.revokeObjectURL(url), 10_000);
     } catch (err) {
-      props.setNotice({ kind: "error", text: `Open documents: ${errorText(err)}` });
+      addToast({ type: "error", message: `Open documents: ${errorText(err)}` });
     }
   };
 
   const t = state.terms;
   return (
-    <section>
-      <h1>{t?.name ?? `Raise ${short(r.id)}`}</h1>
-      <p className="lead">{t?.summary}</p>
-      <div className="bar big">
-        <div style={{ width: `${Number((r.raised * 100n) / r.goal)}%` }} />
-      </div>
-      <dl className="facts">
-        <dt>Raised</dt>
-        <dd>
-          {ada(r.raised)} of {ada(r.goal)} ADA ({sold.toString()} of {totalShares.toString()} shares)
-        </dd>
-        <dt>Share price</dt>
-        <dd>{ada(r.sharePrice)} ADA</dd>
-        <dt>Status</dt>
-        <dd>
-          {r.status}
-          {open_ && ` · ${timeLeft(r.deadline, now)} (${new Date(r.deadline).toLocaleString()})`}
-        </dd>
-        <dt>Payout rounds</dt>
-        <dd>{r.rounds}</dd>
-        {t && (
-          <>
-            <dt>Revenue share</dt>
-            <dd>{t.revenueSharePct}% of revenue, {t.payoutSchedule}</dd>
-          </>
-        )}
-        <dt>Raise id</dt>
-        <dd className="mono">{r.id}</dd>
-      </dl>
+    <>
+      {back}
+      <section className="card stack">
+        <div className="campaign-summary__top">
+          <h1 style={{ margin: 0 }}>{t?.name ?? `Raise ${short(r.id)}`}</h1>
+          <span className={`badge badge--${status === "closed" ? "expired" : status}`}>{status}</span>
+        </div>
+        {t?.summary && <p className="muted">{t.summary}</p>}
+        <span className="progress-track">
+          <span className="progress-fill" style={{ width: `${pct(r.raised, r.goal)}%` }} />
+        </span>
+        <div className="stat-grid">
+          <Stat label="Raised" value={`${ada(r.raised)} / ${ada(r.goal)} ADA`} />
+          <Stat label="Shares sold" value={`${sold} of ${totalShares}`} />
+          <Stat label="Share price" value={`${ada(r.sharePrice)} ADA`} />
+          <Stat label={isOpen ? "Closes" : "Payout rounds"} value={isOpen ? timeLeft(r.deadline, now) : String(r.rounds)} />
+          {t && <Stat label="Revenue share" value={`${t.revenueSharePct}% · ${t.payoutSchedule}`} />}
+        </div>
+        <p className="muted mono" style={{ fontSize: "0.72rem" }}>
+          Raise {r.id} · closes {new Date(r.deadline).toLocaleString()}
+        </p>
+      </section>
 
       {t && (
-        <details>
+        <details className="card">
           <summary>Offering terms and confidentiality</summary>
           <h3>Terms</h3>
           <p className="pre">{t.terms}</p>
           <h3>Confidentiality</h3>
           <p className="pre">{t.confidentiality}</p>
-          <p className="small mono">Terms hash on chain: {r.termsHash}</p>
+          <p className="muted mono" style={{ fontSize: "0.72rem" }}>
+            Terms hash on chain: {r.termsHash}
+          </p>
         </details>
       )}
 
-      {!session && <p className="notice">Connect a wallet to back this raise or read its documents.</p>}
+      {!session && (
+        <section className="card">
+          <p className="muted">Connect a wallet to back this raise or request its financial documents.</p>
+        </section>
+      )}
 
       {session && !isBusiness && (
-        <div className="panel">
-          <h2>Your position</h2>
-          <p>
-            You hold {[...state.shares.entries()].map(([round, n]) => `${n} share(s) (round ${round})`).join(", ") || "no shares"}.
+        <section className="card stack">
+          <h2 style={{ margin: 0 }}>Your position</h2>
+          <p className="muted">
+            {[...state.shares.entries()].map(([round, n]) => `${n} share(s) (round ${round})`).join(", ") || "You hold no shares in this raise."}
           </p>
-          {open_ && beforeDeadline && sold === totalShares && <p>This raise is fully backed.</p>}
-          {open_ && beforeDeadline && sold < totalShares && (
-            <div className="row">
-              <span>{(totalShares - sold).toString()} share(s) left</span>
-              <input value={shares} onChange={(e) => setShares(e.target.value)} size={6} aria-label="Shares" />
+          {isOpen && beforeDeadline && sold === totalShares && <p className="muted">This raise is fully backed.</p>}
+          {isOpen && beforeDeadline && sold < totalShares && (
+            <div className="btn-row">
+              <input value={shares} onChange={(e) => setShares(e.target.value)} style={{ width: "6rem" }} aria-label="Shares" />
               <button
+                type="button"
+                className="primary"
                 disabled={props.busy}
                 onClick={() => run("Back the raise", async () => contract!.back(raiseUtxo, parseShares()))}
               >
                 Back {/^\d+$/.test(shares) ? ada(BigInt(shares) * r.sharePrice) : "?"} ADA
               </button>
+              <span className="muted">{(totalShares - sold).toString()} share(s) left</span>
             </div>
           )}
-          {refundable && round0 > 0n && (
-            <button disabled={props.busy} onClick={() => run("Refund", async () => contract!.refund(raiseUtxo, round0))}>
-              Refund my {round0.toString()} share(s)
-            </button>
-          )}
-          {state.payouts.map((p) => {
-            const held = state.shares.get(p.payout.round) ?? 0n;
-            if (held === 0n) return null;
-            return (
-              <button
-                key={p.payout.round}
-                disabled={props.busy}
-                onClick={() => run(`Claim round ${p.payout.round}`, async () => contract!.claim(p, held))}
-              >
-                Claim {ada(held * p.payout.perShare)} ADA (round {p.payout.round})
+          <div className="btn-row">
+            {refundable && round0 > 0n && (
+              <button type="button" disabled={props.busy} onClick={() => run("Refund", async () => contract!.refund(raiseUtxo, round0))}>
+                Refund my {round0.toString()} share(s)
               </button>
-            );
-          })}
+            )}
+            {state.payouts.map((p) => {
+              const held = state.shares.get(p.payout.round) ?? 0n;
+              if (held === 0n) return null;
+              return (
+                <button
+                  type="button"
+                  className="primary"
+                  key={p.payout.round}
+                  disabled={props.busy}
+                  onClick={() => run(`Claim round ${p.payout.round}`, async () => contract!.claim(p, held))}
+                >
+                  Claim {ada(held * p.payout.perShare)} ADA (round {p.payout.round})
+                </button>
+              );
+            })}
+          </div>
 
-          <h2>Confidential documents</h2>
+          <h2 style={{ margin: "0.5rem 0 0" }}>Financial documents</h2>
           {!mine && r.status !== "cancelled" && (
             <>
-              <p>
-                Sign the offering terms with your wallet to request the business's financial documents. Your signature
-                and a one-time document key are recorded on chain. The business decides whether to share.
+              <p className="muted">
+                Sign the confidentiality terms with your wallet to request the business's financials. Your signature is
+                recorded on chain with a key only your wallet can use. The business decides whether to share.
               </p>
-              <button disabled={props.busy} onClick={signTerms}>
-                Sign terms and request documents
-              </button>
+              <div className="btn-row">
+                <button type="button" className="primary" disabled={props.busy} onClick={signTerms}>
+                  Sign terms and request documents
+                </button>
+              </div>
             </>
           )}
-          {mine && mine.agreement.sealedKey === null && <p>You signed the terms. Waiting for the business to approve.</p>}
-          {mine && mine.agreement.sealedKey !== null && (
-            <button onClick={readDocs}>Decrypt and download the documents</button>
-          )}
-          {mine && (
-            <button
-              className="quiet"
-              disabled={props.busy}
-              onClick={() => run("Close agreement", async () => contract!.closeAgreement(mine))}
-            >
-              Close my agreement (returns its {ada(AGREEMENT_ADA)} ADA deposit)
-            </button>
-          )}
-        </div>
+          {mine && mine.agreement.sealedKey === null && <p className="muted">You signed the terms. Waiting for the business to approve.</p>}
+          <div className="btn-row">
+            {mine && mine.agreement.sealedKey !== null && (
+              <button type="button" className="primary" onClick={readDocs}>
+                Decrypt and download the documents
+              </button>
+            )}
+            {mine && (
+              <button type="button" disabled={props.busy} onClick={() => run("Close agreement", async () => contract!.closeAgreement(mine))}>
+                Close my agreement (returns its {ada(AGREEMENT_ADA)} ADA deposit)
+              </button>
+            )}
+          </div>
+        </section>
       )}
 
       {isBusiness && (
-        <div className="panel">
-          <h2>Manage your raise</h2>
-          {open_ && r.raised === r.goal && (
-            <button disabled={props.busy} onClick={() => run("Withdraw", async () => contract!.withdraw(raiseUtxo))}>
-              Withdraw {ada(r.raised)} ADA
+        <section className="card stack">
+          <h2 style={{ margin: 0 }}>Manage your raise</h2>
+          <div className="btn-row">
+            {isOpen && r.raised === r.goal && (
+              <button type="button" className="primary" disabled={props.busy} onClick={() => run("Withdraw", async () => contract!.withdraw(raiseUtxo))}>
+                Withdraw {ada(r.raised)} ADA
+              </button>
+            )}
+            {isOpen && beforeDeadline && (
+              <button type="button" disabled={props.busy} onClick={() => run("Cancel raise", async () => contract!.cancel(raiseUtxo))}>
+                Cancel the raise (backers can then refund)
+              </button>
+            )}
+            <button type="button" onClick={readDocs}>
+              Open my documents
             </button>
-          )}
-          {open_ && beforeDeadline && (
-            <button
-              className="quiet"
-              disabled={props.busy}
-              onClick={() => run("Cancel raise", async () => contract!.cancel(raiseUtxo))}
-            >
-              Cancel the raise (backers can then refund)
-            </button>
-          )}
+          </div>
           {r.status === "funded" && (
-            <div className="row">
-              <input value={perShare} onChange={(e) => setPerShare(e.target.value)} size={8} aria-label="ADA per share" />
-              <span>ADA per share</span>
+            <div className="btn-row">
+              <input value={perShare} onChange={(e) => setPerShare(e.target.value)} style={{ width: "7rem" }} aria-label="ADA per share" />
+              <span className="muted">ADA per share</span>
               <button
+                type="button"
+                className="primary"
                 disabled={props.busy}
-                onClick={() =>
-                  run("Deposit payout", async () => contract!.deposit(raiseUtxo, lovelace(perShare)))
-                }
+                onClick={() => run("Deposit payout", async () => contract!.deposit(raiseUtxo, lovelace(perShare)))}
               >
                 Deposit payout
               </button>
             </div>
           )}
-          <button onClick={readDocs}>Open my documents</button>
-          <h3>Document requests</h3>
-          {pending.length === 0 && <p>No pending requests.</p>}
+          <h3 style={{ margin: "0.5rem 0 0" }}>Document requests</h3>
+          {pending.length === 0 && <p className="muted">No pending requests.</p>}
           {pending.map((a) => (
-            <div key={a.agreement.backer} className="row">
+            <div key={a.agreement.backer} className="request-row">
               <span className="mono">{short(a.agreement.backer, 8)}</span>
-              <button disabled={props.busy} onClick={() => approve(a)}>
+              <button type="button" className="primary" disabled={props.busy} onClick={() => approve(a)}>
                 Approve and share key
               </button>
             </div>
           ))}
-        </div>
+        </section>
       )}
-    </section>
+    </>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="stat">
+      <div className="stat__label">{label}</div>
+      <div className="stat__value">{value}</div>
+    </div>
   );
 }
 
@@ -525,7 +654,6 @@ function CreateRaise(props: {
   busy: boolean;
   onCreated: (id: string) => void;
   run: Run;
-  setNotice: SetNotice;
 }) {
   const [form, setForm] = useState({
     name: "",
@@ -553,29 +681,32 @@ function CreateRaise(props: {
         if (price === 0n || goal % price !== 0n) throw new Error("The goal must be a whole number of shares");
         const days = Number(form.days);
         if (!Number.isFinite(days) || days <= 0 || days > 365) throw new Error("Duration must be 1 to 365 days");
-        const pct = Number(form.revenueSharePct);
-        if (!Number.isFinite(pct) || pct <= 0 || pct > 100) throw new Error("Revenue share must be 0 to 100%");
+        const share = Number(form.revenueSharePct);
+        if (!Number.isFinite(share) || share <= 0 || share > 100) throw new Error("Revenue share must be 0 to 100%");
 
         const ownKeys = await props.ensureKeys();
         const bytes = new Uint8Array(await file.arrayBuffer());
+        // The encrypted bundle is hex inside JSON (about twice the size) and the store takes 4 MB.
+        if (bytes.length > 1_900_000) throw new Error("The document must be under 1.9 MB");
         const { bundle } = encryptDocument({ name: file.name, type: file.type, bytes }, ownKeys);
-        const docsHash = await putBlob(bundle);
-        const termsHash = await putTerms({
+        const terms = termsFile({
           v: 1,
           name: form.name.trim(),
           summary: form.summary.trim(),
-          revenueSharePct: pct,
+          revenueSharePct: share,
           payoutSchedule: form.payoutSchedule.trim(),
           terms: form.terms.trim(),
           confidentiality: form.confidentiality.trim(),
         });
+        // One wallet signature covers both uploads.
+        const [docsHash, termsHash] = await putBlobs(props.session.api, [{ bytes: bundle, type: "application/json" }, terms]);
         const deadline = (await chainNow()) + Math.round(days * 86_400_000);
         const { built, id } = await props.session.contract.createRaise({
           goal,
           sharePrice: price,
           deadline,
-          termsHash,
-          docsHash,
+          termsHash: termsHash!,
+          docsHash: docsHash!,
         });
         createdId = id;
         return built;
@@ -585,51 +716,53 @@ function CreateRaise(props: {
   };
 
   return (
-    <section className="form">
-      <h1>Start a raise</h1>
-      <p>
+    <section className="card stack">
+      <h1 style={{ margin: 0 }}>Start a raise</h1>
+      <p className="muted">
         Backers buy shares in your raise. If it reaches its goal by the deadline, you withdraw the funds and later deposit
         revenue payouts that holders claim. If it misses, backers take their money back. Your financial documents are
-        encrypted in your browser and shared only with backers who sign your terms and whom you approve.
+        encrypted in this browser and shared only with backers who sign your terms and whom you approve.
       </p>
-      <label>
-        Business name <input value={form.name} onChange={set("name")} maxLength={80} />
-      </label>
-      <label>
-        One-line summary <input value={form.summary} onChange={set("summary")} maxLength={200} />
-      </label>
-      <div className="grid">
-        <label>
-          Goal (ADA) <input value={form.goal} onChange={set("goal")} />
+      <div className="form-grid">
+        <label className="form-group">
+          Business name <input value={form.name} onChange={set("name")} maxLength={80} />
         </label>
-        <label>
-          Share price (ADA) <input value={form.price} onChange={set("price")} />
+        <label className="form-group">
+          One-line summary <input value={form.summary} onChange={set("summary")} maxLength={200} />
         </label>
-        <label>
-          Open for (days) <input value={form.days} onChange={set("days")} />
+        <label className="form-group">
+          Goal (ADA) <input value={form.goal} onChange={set("goal")} inputMode="decimal" />
         </label>
-        <label>
-          Revenue share (%) <input value={form.revenueSharePct} onChange={set("revenueSharePct")} />
+        <label className="form-group">
+          Share price (ADA) <input value={form.price} onChange={set("price")} inputMode="decimal" />
         </label>
-        <label>
+        <label className="form-group">
+          Open for (days) <input value={form.days} onChange={set("days")} inputMode="numeric" />
+        </label>
+        <label className="form-group">
+          Revenue share (%) <input value={form.revenueSharePct} onChange={set("revenueSharePct")} inputMode="decimal" />
+        </label>
+        <label className="form-group">
           Payout schedule <input value={form.payoutSchedule} onChange={set("payoutSchedule")} />
         </label>
       </div>
-      <label>
+      <label className="form-group">
         Offering terms (public)
         <textarea value={form.terms} onChange={set("terms")} rows={6} />
       </label>
-      <label>
+      <label className="form-group">
         Confidentiality terms backers sign before seeing documents
         <textarea value={form.confidentiality} onChange={set("confidentiality")} rows={4} />
       </label>
-      <label>
-        Financial documents (encrypted before upload, 10 MB max)
+      <label className="form-group">
+        Financial documents (encrypted before upload, up to 1.9 MB)
         <input type="file" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
       </label>
-      <button disabled={props.busy} onClick={submit}>
-        Encrypt, upload and create the raise
-      </button>
+      <div className="btn-row">
+        <button type="button" className="primary" disabled={props.busy} onClick={submit}>
+          Encrypt, upload and create the raise
+        </button>
+      </div>
     </section>
   );
 }

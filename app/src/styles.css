@@ -1,52 +1,153 @@
+/* Cenote on the Anarchologic Labs design system (hearth.css, ported from
+   Hearth). Hearth leads with ember; Cenote leads with water blue. The
+   variables keep Hearth's names so the ported rules apply unchanged. */
 :root {
-  --water: #0e5b6b;
-  --deep: #0a2f38;
-  --stone: #f4f1ea;
-  --ink: #1c2326;
-  --muted: #5c6a6e;
-  --line: #d9d3c7;
-  --ok: #1f7a4a;
-  --bad: #a23b2a;
-  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
-  color: var(--ink);
-  background: var(--stone);
+  --ember: #2ec4ff;
+  --ember-hover: #62d4ff;
+  --ember-dim: #1b7fa8;
+  --primary-bg: var(--ember);
+  --focus-ring: 0 0 0 3px rgba(46, 196, 255, 0.25);
 }
-* { box-sizing: border-box; }
-body { margin: 0; }
-.shell { max-width: 980px; margin: 0 auto; padding: 16px; }
-header { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 8px 0 16px; border-bottom: 1px solid var(--line); }
-.brand { font-size: 1.5rem; font-weight: 700; color: var(--water); background: none; border: none; padding: 0; }
-.tag { color: var(--muted); }
-.spacer { flex: 1; }
-.wallet { color: var(--muted); font-size: 0.9rem; }
-.paused { background: var(--bad); color: white; padding: 2px 8px; border-radius: 4px; font-size: 0.85rem; }
-button { background: var(--water); color: white; border: none; border-radius: 6px; padding: 8px 14px; font: inherit; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
-button:hover { background: var(--deep); }
-button:disabled { opacity: 0.5; cursor: wait; }
-button.quiet { background: transparent; color: var(--water); border: 1px solid var(--water); }
-input, textarea { font: inherit; padding: 7px 9px; border: 1px solid var(--line); border-radius: 6px; background: white; width: 100%; }
-.row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin: 8px 0; }
-.row input { width: auto; }
-.notice { padding: 10px 12px; border-radius: 6px; background: white; border-left: 4px solid var(--water); }
-.notice.error { border-color: var(--bad); }
-.notice.ok { border-color: var(--ok); }
-.notice.busy { border-color: var(--muted); }
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px; }
-.card { flex-direction: column; align-items: stretch; text-align: left; background: white; color: var(--ink); border: 1px solid var(--line); gap: 8px; padding: 14px; }
-.card:hover { background: white; border-color: var(--water); }
-.bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
-.bar.big { height: 12px; margin: 12px 0; }
-.bar > div { height: 100%; background: var(--water); }
-.facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; }
-.facts dt { color: var(--muted); }
-.facts dd { margin: 0; }
-.mono { font-family: ui-monospace, Consolas, monospace; font-size: 0.85rem; word-break: break-all; }
-.small { font-size: 0.8rem; color: var(--muted); }
+
+:root[data-theme='light'] {
+  --ember: #0b8fc4;
+  --ember-hover: #2ec4ff;
+  --focus-ring: 0 0 0 3px rgba(11, 143, 196, 0.22);
+}
+
+/* Soft light from above, the counterpart of Hearth's firelight. */
+.waterlight {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(60% 45% at 50% -8%, rgba(46, 196, 255, 0.14), transparent 70%),
+    radial-gradient(40% 35% at 85% 0%, rgba(123, 47, 190, 0.10), transparent 70%);
+}
+
+.brand-mark .well-bar {
+  transform-origin: bottom;
+  animation: well-ripple 3.6s ease-in-out infinite;
+}
+
+@keyframes well-ripple {
+  0%, 100% { transform: scaleY(1); }
+  50% { transform: scaleY(0.86); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .brand-mark .well-bar { animation: none; }
+}
+
+.hero h1 {
+  margin: 0 0 0.4rem;
+  font-size: clamp(1.6rem, 4vw, 2.3rem);
+}
+
+.how-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.how-step {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  padding: 0.85rem;
+  background: color-mix(in srgb, var(--surface-soft) 60%, transparent);
+}
+
+.how-step__n {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ember);
+}
+
+.how-step h3 {
+  margin: 0.3rem 0 0.25rem;
+  font-size: 1rem;
+}
+
+.how-step p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 0.86rem;
+}
+
+.raise-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+  gap: 0.9rem;
+}
+
+.raise-card {
+  cursor: pointer;
+  text-align: left;
+  display: grid;
+  gap: 0.6rem;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.raise-card:hover {
+  border-color: var(--ember);
+  transform: translateY(-1px);
+}
+
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 0.6rem;
+}
+
+.stat {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 0.6rem 0.75rem;
+}
+
+.stat__label {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.stat__value {
+  font-family: var(--font-display);
+  font-size: 1.05rem;
+  margin-top: 0.15rem;
+}
+
+.badge--open { color: var(--mint); border-color: var(--mint-dim); }
+.badge--funded { color: var(--ember); border-color: var(--ember-dim); }
+.badge--cancelled { color: var(--faint); }
+
 .pre { white-space: pre-wrap; }
-.lead { font-size: 1.1rem; color: var(--muted); }
-.panel { background: white; border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin: 18px 0; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
-.panel h2 { margin: 8px 0 0; font-size: 1.1rem; }
-details { margin: 16px 0; background: white; border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
-.form label { display: flex; flex-direction: column; gap: 4px; margin: 10px 0; color: var(--muted); }
-.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); gap: 0 12px; }
-footer { margin-top: 32px; padding-top: 12px; border-top: 1px solid var(--line); color: var(--muted); font-size: 0.85rem; }
+
+.request-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+  align-items: center;
+  justify-content: space-between;
+  border-top: 1px solid var(--border);
+  padding-top: 0.6rem;
+}
+
+.footer-note {
+  margin-top: 2rem;
+  text-align: center;
+  color: var(--faint);
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  letter-spacing: 0.04em;
+}
+
+.config-error {
+  border-color: var(--error);
+}

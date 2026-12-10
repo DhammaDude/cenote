@@ -19,16 +19,53 @@ const KEY_MESSAGE = "Cenote document key v1. Signing this proves nothing and mov
 export type KeyPair = { secret: Uint8Array; publicKey: string };
 
 export type Cip30Signer = {
-  signData(address: string, payload: string): Promise<{ signature: string; key: string }>;
+  signData(address: string, payload: string): Promise<string | { signature: string; key?: string }>;
   getChangeAddress(): Promise<string>;
 };
 
-/** Derive the wallet's X25519 key pair. Prompts the wallet to sign a message. */
+// From Pulsewave (src/lib/crypto/keys.ts): wallets return signData either as
+// a plain hex string or as { signature, key } depending on wallet and version,
+// and the derived key pair is cached per address so the wallet asks only once
+// per device.
+const STORAGE_PREFIX = "cenote_doc_keypair_";
+
+function extractSignatureHex(raw: unknown): string {
+  if (typeof raw === "string" && raw.trim()) return raw;
+  if (raw && typeof raw === "object" && "signature" in raw) {
+    const sig = (raw as { signature: unknown }).signature;
+    if (typeof sig === "string" && sig.trim()) return sig;
+  }
+  throw new Error("The wallet returned a signature in a shape Cenote does not recognise");
+}
+
+function loadCached(address: string): KeyPair | null {
+  if (typeof localStorage === "undefined") return null;
+  try {
+    const raw = localStorage.getItem(STORAGE_PREFIX + address);
+    if (!raw) return null;
+    const { secret, publicKey } = JSON.parse(raw) as { secret: string; publicKey: string };
+    const pair = { secret: hexToBytes(secret), publicKey };
+    return bytesToHex(x25519.getPublicKey(pair.secret)) === publicKey ? pair : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveCached(address: string, pair: KeyPair) {
+  if (typeof localStorage === "undefined") return;
+  localStorage.setItem(STORAGE_PREFIX + address, JSON.stringify({ secret: bytesToHex(pair.secret), publicKey: pair.publicKey }));
+}
+
+/** The wallet's X25519 key pair: cached, or derived from a signature (one wallet prompt). */
 export async function deriveKeyPair(api: Cip30Signer): Promise<KeyPair> {
   const address = await api.getChangeAddress();
-  const { signature } = await api.signData(address, bytesToHex(utf8ToBytes(KEY_MESSAGE)));
+  const cached = loadCached(address);
+  if (cached) return cached;
+  const signature = extractSignatureHex(await api.signData(address, bytesToHex(utf8ToBytes(KEY_MESSAGE))));
   const secret = sha256(concatBytes(utf8ToBytes("cenote-x25519-v1"), hexToBytes(signature)));
-  return { secret, publicKey: bytesToHex(x25519.getPublicKey(secret)) };
+  const pair = { secret, publicKey: bytesToHex(x25519.getPublicKey(secret)) };
+  saveCached(address, pair);
+  return pair;
 }
 
 function boxKey(shared: Uint8Array, ephemeral: Uint8Array, recipient: Uint8Array) {

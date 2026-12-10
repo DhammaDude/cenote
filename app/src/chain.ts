@@ -126,7 +126,7 @@ export type Cip30Api = {
   getNetworkId(): Promise<number>;
   getUtxos(): Promise<string[] | undefined>;
   signTx(tx: string, partial?: boolean): Promise<string>;
-  signData(address: string, payload: string): Promise<{ signature: string; key: string }>;
+  signData(address: string, payload: string): Promise<string | { signature: string; key?: string }>;
   submitTx(tx: string): Promise<string>;
 };
 

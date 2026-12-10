@@ -1,15 +1,48 @@
+import type { Cip30Api } from "./chain";
 import { sha256Hex } from "./crypto";
+import { buildUploadMessage, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES } from "./uploadMessage";
+import { signAgreementHash } from "./wallet";
 
 // The content-addressed blob store (server/blob-store.ts). Every read is
 // checked against the hash it was asked for, so a store that misbehaves can
 // withhold a blob but never swap one.
 
-export async function putBlob(bytes: Uint8Array): Promise<string> {
-  const res = await fetch("/api/blobs", { method: "POST", body: new Uint8Array(bytes) });
-  if (!res.ok) throw new Error(`Upload failed (${res.status})`);
-  const { hash } = (await res.json()) as { hash: string };
-  if (hash !== sha256Hex(bytes)) throw new Error("The store answered with the wrong hash");
-  return hash;
+export type UploadSigner = Cip30Api;
+
+export type UploadFile = { bytes: Uint8Array; type: "application/json" };
+
+/**
+ * Upload files in one signed batch: the wallet signs the files' fingerprints
+ * and a timestamp once (Hearth's upload flow, see uploadMessage.ts), and the
+ * store checks that signature before keeping anything. Returns their hashes.
+ */
+export async function putBlobs(api: UploadSigner, files: UploadFile[]): Promise<string[]> {
+  if (files.length === 0 || files.length > UPLOAD_MAX_FILES) throw new Error("Upload 1 to 5 files at a time");
+  for (const f of files) if (f.bytes.length > UPLOAD_MAX_BYTES) throw new Error("A file is larger than 4 MB");
+  const hashes = files.map((f) => sha256Hex(f.bytes));
+  const address = await api.getChangeAddress();
+  const timestamp = Date.now();
+  const signed = await signAgreementHash(api, address, buildUploadMessage(timestamp, hashes));
+  if (!signed.keyHex) throw new Error("This wallet did not return a verifiable signature; try another wallet");
+  for (const [i, f] of files.entries()) {
+    const res = await fetch("/api/blobs", {
+      method: "POST",
+      body: new Uint8Array(f.bytes),
+      headers: {
+        "content-type": "application/octet-stream",
+        "x-cenote-address": address,
+        "x-cenote-signature": signed.signatureHex,
+        "x-cenote-key": signed.keyHex,
+        "x-cenote-timestamp": String(timestamp),
+        "x-cenote-hashes": hashes.join(","),
+        "x-cenote-filetype": f.type,
+      },
+    });
+    if (!res.ok) throw new Error(`Upload failed: ${(await res.text()) || res.status}`);
+    const { hash } = (await res.json()) as { hash: string };
+    if (hash !== hashes[i]) throw new Error("The store answered with the wrong hash");
+  }
+  return hashes;
 }
 
 export async function getBlob(hash: string): Promise<Uint8Array | null> {
@@ -45,6 +78,7 @@ export async function getTerms(hash: string): Promise<Terms | null> {
   }
 }
 
-export async function putTerms(terms: Terms): Promise<string> {
-  return putBlob(new TextEncoder().encode(JSON.stringify(terms)));
-}
+export const termsFile = (terms: Terms): UploadFile => ({
+  bytes: new TextEncoder().encode(JSON.stringify(terms)),
+  type: "application/json",
+});

@@ -63,7 +63,9 @@ export function installDevWallet(indexerUrl: string, adminUrl: string, slot = "0
     getBalance: async () => "00",
     signTx: (tx, partial = false) => wallet.signTx(tx, partial, false),
     // CIP-30 passes the address as hex; MeshWallet signs with its own bech32 address.
-    signData: async (_address, payload) => wallet.signData(payload, await wallet.getChangeAddress()),
+    // CIP-30 passes the payload as hex; MeshWallet takes the text itself.
+    signData: async (_address, payload) =>
+      wallet.signData(new TextDecoder().decode(Uint8Array.from(payload.match(/../g) ?? [], (h) => parseInt(h, 16))), await wallet.getChangeAddress()),
     submitTx: (tx) => provider.submitTx(tx),
   };
 
