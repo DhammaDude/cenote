@@ -54,16 +54,20 @@ To try it on a local devnet instead, start `just -f devnet/Justfile dev`, deploy
 
 ## Preprod deployment
 
-Not yet deployed. Script address and policy ids will be listed here after deployment.
+Deployed on preprod on 2026-12-10 (`off-chain/cenote.json`, `off-chain/settings.json`).
 
 | | |
 |---|---|
-| Cenote script address | (pending) |
-| Cenote policy id | (pending) |
-| Settings policy id | (pending) |
-| Protocol fee | 100 bps |
+| Cenote script address | `addr_test1wpfpeh4u325dut8gnlv79atf2tp08drn2xux8xsfn6hverstsd9jv` |
+| Cenote policy id (raise, share, payout and agreement tokens) | `521cdebc8aa8de2ce89fd9e2f56952c2f3b47351b8639a099eaecc8e` |
+| Settings policy id (contracts-library) | `34cd0857e0ca4acfd4c236c708a2a9d4ac05aa55a34db9e67b6843b3` |
+| Settings address | `addr_test1wq6v6zzhur9y4n75cgmvwz9z4822cpd22k35mw0x0d5y8vcvx6ent` |
+| Deploy transaction | `46a46e693703d4d8001c6a17dd1d64c04526c12161e583b56bf7ab7a6d8a93f0` |
+| Protocol fee | 100 bps (1%) |
 
-Deploy with a funded preprod wallet (`MNEMONIC` and `DEMETER_API_KEY` in `off-chain/.env.local`, `CARDANO_NETWORK=preprod` in `.env`):
+A smoke-test raise ran its full lifecycle on preprod (create, back, withdraw, deposit, claim); raise id `060cc048b054efd1c718764413ae1c92521b9990a0ebbfdcf2922786`.
+
+To deploy your own instance, use a funded preprod wallet (`MNEMONIC` and `DEMETER_API_KEY` in `off-chain/.env.local`, `CARDANO_NETWORK=preprod` in `.env`):
 
 ```bash
 just -f off-chain/Justfile deploy     # launches Settings; writes off-chain/cenote.json
