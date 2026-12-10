@@ -1,7 +1,7 @@
 {
   "name": "cenote-off-chain",
   "version": "0.0.0",
-  "description": "Off-chain GiftCard + contracts-library Settings bindings for cenote — importable as a library",
+  "description": "Off-chain bindings for Cenote (raises, payouts, agreements) and contracts-library Settings — importable as a library",
   "type": "module",
   "main": "./dist/index.js",
   "module": "./dist/index.js",

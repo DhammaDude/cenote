@@ -197,7 +197,7 @@ async function main(): Promise<void> {
     case "status":
       return printStatus();
     case "deploy":
-      return deploy(Number(args[0] ?? "100"), args[1], Number(args[2] ?? "0"));
+      return deploy(Number(args[0] ?? "100"), args[1] && args[1] !== "wallet" ? args[1] : undefined, Number(args[2] ?? "0"));
     case "settings-init":
       return deploy(100, undefined, Number(args[0] ?? "0"));
     case "pause":

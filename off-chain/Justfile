@@ -1,5 +1,5 @@
-# Off-chain component (MeshJS + contracts-library, beta) — GiftCard gated by
-# the Settings protocol's pause flag
+# Off-chain component (MeshJS + contracts-library, beta): Cenote raises,
+# payouts and agreements, gated by the Settings protocol's pause flag
 # Part of cenote
 #
 # @meshsdk/core is pinned exactly in package.json, within the Mesh 2 peer
@@ -30,31 +30,28 @@ test: _install
 dev: _install
     npm run start
 
-# Launch the Settings instance (pause_protocol = false), owned by your wallet's
-# key, and save it to settings.json. Gift cards are bound to it. <delay> is the
-# minimum ms between proposing a change and applying it.
-settings-init delay="0": _install
-    npx tsx src/cli.ts settings-init {{delay}}
+# Deploy Cenote: launch its Settings instance (owned by your wallet's key) and
+# save settings.json and cenote.json, which the app reads. <fee_bps> is the
+# protocol fee on a completed raise (100 = 1%, max 1000), paid to <fee_address>
+# (default: your wallet). Uses the devnet if INDEXER_URL is set in ../.env,
+# else Demeter. Needs MNEMONIC; see .env.example.
+deploy fee_bps="100" fee_address="wallet" delay="0": _install
+    npx tsx src/cli.ts deploy {{fee_bps}} {{fee_address}} {{delay}}
 
-# Pause the protocol: propose pause_protocol = true, then apply it.
+# Pause new money (create, back, deposit). Refunds, claims and withdrawals stay open.
 pause: _install
     npx tsx src/cli.ts pause
 
-# Unpause the protocol: propose pause_protocol = false, then apply it.
 unpause: _install
     npx tsx src/cli.ts unpause
 
-# Create a gift card: mint a token and lock <lovelace> at the script address.
-# Submits to the local devnet if one is running (INDEXER_URL in ../.env), else
-# to Demeter (needs DEMETER_API_KEY). Needs MNEMONIC either way — see
-# .env.example.
-create token lovelace: _install
-    npx tsx src/cli.ts create {{token}} {{lovelace}}
+# List raises.
+raises: _install
+    npx tsx src/cli.ts raises
 
-# Redeem the gift card produced by the create transaction <txhash>. Fails while
-# the protocol is paused.
-redeem txhash: _install
-    npx tsx src/cli.ts redeem {{txhash}}
+# Any other CLI command, e.g. `just cli create 100 10 60`.
+cli *args: _install
+    npx tsx src/cli.ts {{args}}
 
 clean:
     @rm -rf node_modules dist

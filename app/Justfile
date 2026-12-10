@@ -1,0 +1,28 @@
+# Cenote web app (Vite + React). Reads the deployment from ../off-chain/cenote.json.
+
+default:
+    @just --list
+
+# Install dependencies (builds the off-chain library it depends on first)
+install:
+    npm run --silent off-chain
+    npm install --no-fund --no-audit --loglevel=error
+
+# Type-check and build the production bundle
+build: install
+    npm run build
+
+# Unit tests (crypto, formatting, blob store)
+test: install
+    npm test
+
+# Run the app on preprod: http://127.0.0.1:5173 (needs .env.local, see .env.example)
+dev: install
+    npm run dev
+
+# Serve the production build: http://127.0.0.1:4173
+preview: build
+    npm run preview
+
+clean:
+    rm -rf node_modules dist .data

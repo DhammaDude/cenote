@@ -1,11 +1,11 @@
-// Library entry point. Re-exports the framework-agnostic core so the package
-// can be imported from a backend or a frontend:
+// Library entry point: the framework-agnostic core, importable from a backend
+// or a browser frontend:
 //
-//   import { GiftCardContract, ProtocolSettings } from "cenote-off-chain";
+//   import { CenoteContract, ProtocolSettings, decodeDatum } from "cenote-off-chain";
 //
-// Node-only helpers (reading the blueprint from disk, building a wallet from
-// environment variables, persisting the Settings deployment) live behind the
-// "cenote-off-chain/node" subpath so they never reach a browser
-// bundle.
+// Node-only helpers (environment, wallets from a mnemonic, deployment files)
+// live behind the "cenote-off-chain/node" subpath so they never reach a
+// browser bundle.
+export * from "./codec.js";
 export * from "./contract.js";
 export * from "./settings.js";

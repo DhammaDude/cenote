@@ -1,0 +1,35 @@
+{
+  "name": "cenote-app",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Cenote web app: browse raises, back them, read confidential documents after signing, claim payouts",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "off-chain": "npm --prefix ../off-chain install --no-fund --no-audit --loglevel=error && npm --prefix ../off-chain run --silent build",
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run --passWithNoTests"
+  },
+  "dependencies": {
+    "@meshsdk/core": "2.0.1",
+    "@noble/ciphers": "1.3.0",
+    "@noble/curves": "1.9.7",
+    "@noble/hashes": "1.8.0",
+    "cenote-off-chain": "file:../off-chain",
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
+  },
+  "devDependencies": {
+    "@types/react": "19.1.8",
+    "@types/react-dom": "19.1.6",
+    "@vitejs/plugin-react": "4.6.0",
+    "typescript": "^5.0.0",
+    "vite": "6.3.5",
+    "vite-plugin-node-polyfills": "0.24.0",
+    "vitest": "^2.0.0"
+  }
+}
