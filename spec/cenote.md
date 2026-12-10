@@ -126,14 +126,23 @@ round-(r+1) token. A holder who missed rounds claims them in order.
 ## 7. Confidential documents
 
 Off chain, the business encrypts its financial documents in the browser with a
-random key `K` (AES-256-GCM) and uploads only the ciphertext. `docs_hash` is the
-SHA-256 of that ciphertext, so nobody can swap the documents later.
+random key `K` (XChaCha20-Poly1305) and uploads only the encrypted bundle, which
+also carries `K` sealed to the business's own key. `docs_hash` is the SHA-256 of
+that bundle, so nobody can swap the documents later. The public offering terms
+are stored the same way and pinned by `terms_hash`.
 
 Each wallet derives an X25519 key pair from a CIP-30 signature over a fixed
 message. Ed25519 signatures are deterministic, so the same wallet always gets
 the same key, and nothing has to be stored. A backer's public key goes in their
-Agreement; on Approve, the business seals `K` to it. Only that backer can open
-it.
+Agreement; on Approve, the business seals `K` to it (an ephemeral X25519
+exchange, then XChaCha20-Poly1305: 104 bytes for a 32-byte key, inside the
+validator's 256-byte limit). Only that backer can open it.
+
+Min-ADA: the raise and agreement datums grow (`raised`, `rounds`, the sealed
+key) while their lovelace is fixed by the validator, so the off-chain code locks
+3 ADA in each when it is created, enough for the largest datum. The raise keeps
+its deposit for as long as it exists (it carries the payout rounds); the backer
+takes the agreement's deposit back on CloseAgreement.
 
 Known limit: once a backer has `K`, revoking the agreement on chain cannot take
 the knowledge back. The confidentiality agreement they signed is the legal
