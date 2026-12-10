@@ -9,7 +9,7 @@ import {
   YaciProvider,
 } from "@meshsdk/core";
 
-import { GiftCardContract } from "./contract.js";
+import { CenoteContract } from "./contract.js";
 import { chainTime, ProtocolSettings, type SettingsDeployment } from "./settings.js";
 
 // Node-only helpers: reading configuration from the environment, persisting the
@@ -40,7 +40,7 @@ export type ProviderConfig =
   | { kind: "yaci"; url: string; adminUrl?: string }
   | { kind: "blockfrost"; url: string };
 
-export type GiftCardEnv = {
+export type CenoteEnv = {
   network: Network;
   networkId: 0 | 1;
   provider: ProviderConfig;
@@ -48,7 +48,7 @@ export type GiftCardEnv = {
 };
 
 export type EnvResult =
-  | { ok: true; env: GiftCardEnv }
+  | { ok: true; env: CenoteEnv }
   | { ok: false; missing: string[] };
 
 /**
@@ -126,7 +126,7 @@ export function createProvider(config: ProviderConfig): ChainProvider {
  * the latest block's time and slot.
  */
 export async function resolveNetwork(
-  env: GiftCardEnv,
+  env: CenoteEnv,
   provider: ChainProvider,
 ): Promise<NetworkInput> {
   if (env.provider.kind !== "yaci") return env.network;
@@ -180,7 +180,7 @@ export function saveDeployment(
  * Wire up a provider (Yaci devnet or Demeter, per the environment) and a
  * mnemonic-backed MeshWallet. The wallet is initialized and ready to use.
  */
-export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
+export async function createWalletFromEnv(env: CenoteEnv): Promise<{
   wallet: MeshWallet;
   provider: ChainProvider;
 }> {
@@ -200,32 +200,66 @@ export async function createWalletFromEnv(env: GiftCardEnv): Promise<{
 }
 
 /**
- * Wire up the provider, the wallet, the Settings instance in `deployment`, and
- * a GiftCardContract gated by it. Backend convenience; a frontend constructs
- * ProtocolSettings / GiftCardContract directly with its own wallet.
+ * A Cenote deployment: the Settings instance gating new money, plus the
+ * protocol fee. Public chain data only, so committing it is safe. Per network.
  */
-export async function createGiftCardContractFromEnv(options: {
-  env: GiftCardEnv;
-  deployment: SettingsDeployment;
+export type CenoteDeployment = {
+  network: Network;
+  settings: SettingsDeployment;
+  feeBps: number;
+  feeAddress: string;
+  /** Derived, for reference: the script hash and address. */
+  policyId?: string;
+  address?: string;
+};
+
+export const CENOTE_DEPLOYMENT_FILE = "cenote.json";
+
+export function loadCenoteDeployment(path = CENOTE_DEPLOYMENT_FILE): CenoteDeployment | null {
+  if (!existsSync(path)) return null;
+  return JSON.parse(readFileSync(path, "utf-8")) as CenoteDeployment;
+}
+
+export function saveCenoteDeployment(
+  deployment: CenoteDeployment,
+  path = CENOTE_DEPLOYMENT_FILE,
+): void {
+  writeFileSync(path, `${JSON.stringify(deployment, null, 2)}\n`);
+}
+
+/**
+ * Wire up the provider, the wallet, the Settings instance and a CenoteContract
+ * for a deployment. Backend convenience; a frontend constructs ProtocolSettings
+ * and CenoteContract directly with its own wallet.
+ */
+export async function createCenoteFromEnv(options: {
+  env: CenoteEnv;
+  deployment: CenoteDeployment;
 }): Promise<{
-  contract: GiftCardContract;
+  contract: CenoteContract;
   settings: ProtocolSettings;
   wallet: MeshWallet;
   provider: ChainProvider;
+  network: NetworkInput;
 }> {
   const { env, deployment } = options;
   const { wallet, provider } = await createWalletFromEnv(env);
   const network = await resolveNetwork(env, provider);
-
-  const settings = new ProtocolSettings({ provider, wallet, network, deployment });
-  const contract = new GiftCardContract({
+  const settings = new ProtocolSettings({
+    provider,
+    wallet,
+    network,
+    deployment: deployment.settings,
+  });
+  const contract = new CenoteContract({
     provider,
     network,
     wallet,
     settings: settings.ref,
+    feeBps: deployment.feeBps,
+    feeAddress: deployment.feeAddress,
   });
-
-  return { contract, settings, wallet, provider };
+  return { contract, settings, wallet, provider, network };
 }
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));

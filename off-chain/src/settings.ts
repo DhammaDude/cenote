@@ -26,7 +26,7 @@ import {
   settingsTypedScript,
 } from "@contracts-library/meshjs";
 
-import { findSettingsUtxo, type GiftCardProvider, type SettingsRef } from "./contract.js";
+import { type CenoteProvider, findSettingsUtxo, type SettingsRef } from "./contract.js";
 
 // Version note: @contracts-library/meshjs (package.json) ships the Settings
 // validator that the on-chain code reads through contracts-library-aiken
@@ -61,7 +61,7 @@ export async function chainTime(fetcher: IFetcher): Promise<number> {
 /**
  * Everything needed to re-derive a Settings instance: its one-shot seed UTxO,
  * the key that may propose and apply changes, and the apply delay. Persist it
- * (see `saveDeployment` in ./node.ts); gift cards are bound to it.
+ * (see `saveDeployment` in ./node.ts); Cenote is bound to it.
  */
 export type SettingsDeployment = {
   seedUtxo: { txHash: string; outputIndex: number };
@@ -180,9 +180,9 @@ function paymentKeyHash(address: string): string {
 export type SettingsInput = {
   /**
    * Reads chain state (UTxOs, protocol parameters, cost models) and submits.
-   * Give the wallet the same provider object (see `GiftCardProvider`).
+   * Give the wallet the same provider object (see `CenoteProvider`).
    */
-  provider: GiftCardProvider;
+  provider: CenoteProvider;
   /** The wallet that pays, signs, and holds the key that may change Settings. */
   wallet: TxWallet;
   /**

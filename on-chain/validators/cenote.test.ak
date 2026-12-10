@@ -705,3 +705,17 @@ test raise_rejects_payout_actions() fail {
 test unused_zero_value_is_zero() {
   zero == from_lovelace(0)
 }
+
+// ----------------------- off-chain agreement (codec.ts) -----------------------
+
+test raise_id_matches_off_chain() {
+  and {
+    raise_id(seed()) == #"6ae42682e2dbea829ac74c5e6edb1a85a0aecda4a8c643b83b1851b0",
+    raise_id(
+      OutputReference {
+        transaction_id: #"abababababababababababababababababababababababababababababababab",
+        output_index: 300,
+      },
+    ) == #"a0c7a793fbab5aabe3d51480dc113745583bedebd0a9bbb976ba0a49",
+  }
+}
