@@ -18,6 +18,7 @@ import {
 import { decryptDocument, deriveKeyPair, encryptDocument, type KeyPair, open, parseBundle, seal } from "./crypto";
 import { ada, lovelace, short, timeLeft } from "./format";
 import { useToast } from "./toast";
+import { Ripples } from "./Ripples";
 
 type Session = { api: Cip30Api; walletName: string; keyHash: string; address: string; contract: CenoteContract };
 type View = { page: "list" } | { page: "raise"; id: string } | { page: "create" };
@@ -116,7 +117,11 @@ export function App() {
   return (
     <div className="app-shell">
       <div className="waterlight" aria-hidden="true" />
-      <Nav session={session} onConnect={connect} onHome={() => setView({ page: "list" })} />
+      <Ripples />
+      <Nav session={session} onConnect={connect} onHome={() => {
+          setView({ page: "list" });
+          refresh();
+        }} />
       <main className="container stack">
         {problem ? (
           <section className="card config-error">
@@ -252,6 +257,12 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
   const [terms, setTerms] = useState<Record<string, Terms | null>>({});
   const [error, setError] = useState<string | null>(null);
   const now = useNow(props.tick);
+  // Look again every 20 s while the list is open, so new raises show up.
+  const [poll, setPoll] = useState(0);
+  useEffect(() => {
+    const timer = setInterval(() => setPoll((n) => n + 1), 20_000);
+    return () => clearInterval(timer);
+  }, []);
 
   useEffect(() => {
     let live = true;
@@ -269,7 +280,7 @@ function RaiseList(props: { tick: number; onOpen: (id: string) => void; onCreate
     return () => {
       live = false;
     };
-  }, [props.tick]);
+  }, [props.tick, poll]);
 
   return (
     <>
