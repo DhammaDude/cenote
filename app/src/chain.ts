@@ -36,7 +36,14 @@ const indexerUrl =
   indexerSetting && typeof window !== "undefined"
     ? new URL(indexerSetting, window.location.origin).toString()
     : indexerSetting;
-const providerUrl = (env.VITE_PROVIDER_URL ?? "").trim().replace(/\/+$/, "");
+const demeterKey = (env.VITE_DEMETER_API_KEY ?? "").trim();
+// Same endpoint shape the off-chain CLI uses (off-chain/src/node.ts);
+// VITE_PROVIDER_URL overrides it with any Blockfrost-compatible endpoint.
+const providerUrl =
+  (env.VITE_PROVIDER_URL ?? "").trim().replace(/\/+$/, "") ||
+  (demeterKey && deployment
+    ? `https://${demeterKey}.cardano-${deployment.network}.blockfrost-m1.demeter.run/api/v0`
+    : "");
 
 export const isDevnet = indexerUrl !== "";
 
@@ -45,7 +52,7 @@ export function configProblem(): string | null {
     return "No deployment found. Run `just -f off-chain/Justfile deploy` first (see README).";
   }
   if (!isDevnet && !/^https:\/\//.test(providerUrl)) {
-    return "Set VITE_PROVIDER_URL in app/.env.local to your Demeter Blockfrost endpoint (see app/.env.example).";
+    return "Set VITE_DEMETER_API_KEY in app/.env.local (see app/.env.example).";
   }
   return null;
 }
