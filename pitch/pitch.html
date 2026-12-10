@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Cenote - pitch</title>
+<!-- Source of pitch/cenote-pitch.pdf. Rendered with: node pitch/render.mjs -->
+<style>
+  @page { size: 1280px 720px; margin: 0; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #07090d; color: #e8edf3; font-family: "Inter", "Segoe UI", system-ui, sans-serif; }
+  .slide { width: 1280px; height: 720px; padding: 64px 80px; position: relative; overflow: hidden; page-break-after: always;
+    background: radial-gradient(ellipse 70% 55% at 50% -10%, rgba(46,196,255,.16), transparent 70%), #07090d; }
+  .slide:last-child { page-break-after: auto; }
+  h1 { font-family: "Space Grotesk", "Inter", sans-serif; font-size: 54px; line-height: 1.08; margin: 0 0 18px; letter-spacing: -.01em; }
+  h2 { font-family: "Space Grotesk", "Inter", sans-serif; font-size: 38px; margin: 0 0 26px; letter-spacing: -.01em; }
+  h3 { font-size: 20px; margin: 0 0 8px; color: #fff; }
+  p, li { font-size: 20px; line-height: 1.5; color: #b9c3cf; }
+  ul { margin: 0; padding-left: 22px; }
+  li { margin-bottom: 10px; }
+  .kicker { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px; letter-spacing: .18em; text-transform: uppercase; color: #2ec4ff; margin-bottom: 14px; }
+  .accent { color: #2ec4ff; }
+  .grid { display: grid; gap: 22px; }
+  .g2 { grid-template-columns: 1fr 1fr; } .g3 { grid-template-columns: repeat(3, 1fr); } .g4 { grid-template-columns: repeat(4, 1fr); }
+  .card { background: rgba(255,255,255,.035); border: 1px solid rgba(255,255,255,.09); border-radius: 16px; padding: 22px 24px; }
+  .card p { font-size: 17px; margin: 0; }
+  .big { font-family: "Space Grotesk", sans-serif; font-size: 44px; color: #fff; margin: 0; }
+  .muted { color: #7d8896; }
+  .small { font-size: 14px; color: #7d8896; }
+  .mono { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 14px; color: #9fb0c2; word-break: break-all; }
+  table { width: 100%; border-collapse: collapse; font-size: 19px; }
+  th, td { text-align: left; padding: 12px 14px; border-bottom: 1px solid rgba(255,255,255,.08); }
+  th { color: #7d8896; font-weight: 500; font-size: 15px; text-transform: uppercase; letter-spacing: .08em; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .foot { position: absolute; left: 80px; right: 80px; bottom: 30px; display: flex; justify-content: space-between; font-size: 13px; color: #5b6573; }
+  .mark { display: flex; gap: 5px; align-items: flex-end; height: 56px; }
+  .mark span { width: 10px; border-radius: 5px; background: linear-gradient(#2ec4ff, #7b2fbe); }
+  .lockup { display: flex; align-items: center; gap: 22px; margin-bottom: 40px; }
+  .wordmark { font-family: "Space Grotesk", sans-serif; font-size: 40px; letter-spacing: .14em; font-weight: 600; }
+  .step-n { font-family: "JetBrains Mono", monospace; font-size: 13px; color: #2ec4ff; letter-spacing: .14em; margin-bottom: 8px; }
+</style>
+</head>
+<body>
+
+<section class="slide">
+  <div class="lockup">
+    <div class="mark"><span style="height:100%"></span><span style="height:62%"></span><span style="height:34%"></span><span style="height:62%"></span><span style="height:100%"></span></div>
+    <div class="wordmark">CENOTE</div>
+  </div>
+  <h1>Invest in businesses you know.<br><span class="accent">Share in their revenue.</span></h1>
+  <p style="max-width: 880px">Revenue-share crowdfunding on Cardano. Funds sit in a smart contract, never with us. A business's real financials are shared only with backers who sign its confidentiality terms on chain and whom it approves.</p>
+  <p class="muted" style="margin-top: 40px">Cardano DevX Hackathon 2026 · Wes Clarke, Anarchologic Labs · github.com/DhammaDude/cenote</p>
+</section>
+
+<section class="slide">
+  <div class="kicker">The problem</div>
+  <h2>Main-street businesses can't easily raise from the people who know them</h2>
+  <div class="grid g3">
+    <div class="card"><h3>Expensive</h3><p>Wefunder, a leading US platform, charges 7.9% of a successful Reg CF raise plus $1,000 a year after close.<sup>1</sup></p></div>
+    <div class="card"><h3>Custodial</h3><p>Backers' money passes through platforms and escrow agents. Payouts depend on the business and the platform both doing their part off chain.</p></div>
+    <div class="card"><h3>Books or privacy, pick one</h3><p>A business must either publish its financials or ask backers to trust a summary. Confidentiality agreements live in email and PDFs.</p></div>
+  </div>
+  <p style="margin-top: 30px">The demand is real: US Regulation Crowdfunding alone raised roughly <span class="accent">$344M to $375M in 2024</span>, depending on how it is counted.<sup>2</sup></p>
+  <div class="foot"><span>1 Wefunder help centre, "How does Wefunder make money". 2 Kingscrowd 2024 review ($343.6M); Crowd Capital Advisors via Crowdfund Insider ($375M, initial filings).</span><span>2</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">The solution</div>
+  <h2>One Cardano validator runs the whole raise</h2>
+  <div class="grid g4">
+    <div class="card"><div class="step-n">STEP 1</div><h3>Raise</h3><p>A business sets a goal, a minimum it can work with, a share price and a deadline. Its documents are encrypted in its own browser; only their hashes go on chain.</p></div>
+    <div class="card"><div class="step-n">STEP 2</div><h3>Back</h3><p>Backers buy shares in ADA. Each backing waits in the contract and can be taken back until the raise locks. Miss the minimum and every backer is refunded in full.</p></div>
+    <div class="card"><div class="step-n">STEP 3</div><h3>Read the books</h3><p>A backer signs the confidentiality terms with their wallet, recorded on chain. The business approves; the document key is sealed to that backer only.</p></div>
+    <div class="card"><div class="step-n">STEP 4</div><h3>Share revenue</h3><p>The business deposits payouts per share. Holders claim their part; the contract stops anyone claiming twice.</p></div>
+  </div>
+  <p style="margin-top: 30px">Real examples on preprod today: a contractor buying an excavator (350,000 ADA), a second construction yard (600,000 ADA), a greenhouse upgrading to LED lighting (220,000 ADA). All fictional demos.</p>
+  <div class="foot"><span>Cenote</span><span>3</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Business model and profitability</div>
+  <h2>3% of every successful raise, taken by the contract</h2>
+  <div class="grid g2" style="align-items: start">
+    <div>
+      <table>
+        <tr><th>Completed raises per year</th><th class="num">Cenote fee (3%)</th></tr>
+        <tr><td>1,000,000 ADA</td><td class="num">30,000 ADA</td></tr>
+        <tr><td>10,000,000 ADA</td><td class="num">300,000 ADA</td></tr>
+        <tr><td>50,000,000 ADA</td><td class="num">1,500,000 ADA</td></tr>
+        <tr><td>100,000,000 ADA</td><td class="num">3,000,000 ADA</td></tr>
+      </table>
+      <p class="small" style="margin-top: 14px">Illustrative volumes, plain arithmetic. The fee rate is set in the deployment and enforced on chain as each backing settles, paid by the business; a failed raise pays nothing.</p>
+    </div>
+    <div class="grid" style="gap: 16px">
+      <div class="card"><h3>Why it is profitable at 3%</h3><p>No custody, no escrow agent, no payment processing and no payout operations: the contract holds funds, refunds and pays out. Running costs are a chain indexer, a small encrypted-document store and a relayer whose own 0.25% fee covers its transactions.</p></div>
+      <div class="card"><h3>Breakeven</h3><p>Breakeven volume = yearly running costs ÷ 3%. Every 100,000 ADA of yearly costs is covered by about 3.3M ADA of successful raises.</p></div>
+      <div class="card"><h3>Cheaper for businesses</h3><p>On a 350,000 ADA raise: 10,500 ADA to Cenote, against 27,650 at a 7.9% rate.</p></div>
+    </div>
+  </div>
+  <div class="foot"><span>Cenote</span><span>4</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Built and running</div>
+  <h2>Deployed on preprod, tested end to end</h2>
+  <div class="grid g2">
+    <div>
+      <ul>
+        <li><b>On chain:</b> one Aiken validator for raises, backings, payouts and agreements; each backing in its own UTxO, so many people can back at once; a relayer that locks, settles and refunds, with every step checked by the contract; contracts-library Settings for a protocol pause that blocks only new money.</li>
+        <li><b>Tests:</b> 97 validator checks including attacks; off-chain unit tests; devnet integration test; a real headless-browser run of the whole app with throwaway wallets, all in <span class="mono">just test</span>.</li>
+        <li><b>App:</b> any CIP-30 wallet, one command on preprod, Demeter provider. Documents encrypted with XChaCha20-Poly1305; key sealed per backer with X25519.</li>
+      </ul>
+    </div>
+    <div class="card">
+      <h3>Preprod</h3>
+      <p class="small">Script address</p><p class="mono">addr_test1wpcc3nea9a9fqsmylzjnf3m2er3rnhxps7utng4hsuk3f3cc6v50n</p>
+      <p class="small" style="margin-top:10px">Cenote policy</p><p class="mono">7188cf3d2f4a904364f8a534c76ac8e239dcc187b8b9a2b7872d14c7</p>
+      <p class="small" style="margin-top:10px">A smoke raise ran create, back, take back, lock, settle, deposit and claim on preprod.</p>
+    </div>
+  </div>
+  <div class="foot"><span>Cenote</span><span>5</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Security</div>
+  <h2>Built so nobody has to trust us with money</h2>
+  <div class="grid g3">
+    <div class="card"><h3>Non-custodial</h3><p>Funds only move as the validator allows: back, take back before the lock, refund after a miss, settle once locked (shares to backers, money to the business, fee to protocol), claim once per round.</p></div>
+    <div class="card"><h3>Genuine tokens only</h3><p>Every raise has a unique id from a spent input. State, share, payout and agreement tokens are minted and burned only by the validator.</p></div>
+    <div class="card"><h3>Signed uploads</h3><p>The document store accepts a file only with a fresh wallet signature over its fingerprint, a matching file type, a size cap and rate limits.</p></div>
+  </div>
+  <p style="margin-top: 28px">Internal review with automated tests. An independent third-party audit is planned before mainnet.</p>
+  <p class="small">Pre-existing code is labelled in the README: the design system, toasts, wallet helpers and signed-upload check are ported from our own Hearth project; signature handling from Pulsewave.</p>
+  <div class="foot"><span>Cenote</span><span>6</span></div>
+</section>
+
+<section class="slide">
+  <div class="kicker">Next</div>
+  <h2>From preprod to mainnet</h2>
+  <div class="grid g2">
+    <ul>
+      <li>Independent security audit of the validator.</li>
+      <li>One UTxO per backing, so many backers can act in the same block.</li>
+      <li>Document store on IPFS or similar, so no single server holds the files.</li>
+      <li>A second way to open documents (recovery code or passkey) for backers who change wallet apps.</li>
+    </ul>
+    <ul>
+      <li>Payout track record on each raise: promised schedule against payouts made, worked out from the chain.</li>
+      <li>Share links and QR codes for raises.</li>
+      <li>Mainnet launch with a first group of real businesses.</li>
+    </ul>
+  </div>
+  <div class="lockup" style="margin-top: 50px; margin-bottom: 0">
+    <div class="mark" style="height: 36px"><span style="height:100%;width:7px"></span><span style="height:62%;width:7px"></span><span style="height:34%;width:7px"></span><span style="height:62%;width:7px"></span><span style="height:100%;width:7px"></span></div>
+    <div><b>Wes Clarke</b>, Anarchologic Labs · github.com/DhammaDude/cenote</div>
+  </div>
+  <div class="foot"><span>Cenote</span><span>7</span></div>
+</section>
+
+</body>
+</html>
