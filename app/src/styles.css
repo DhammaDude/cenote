@@ -21,9 +21,75 @@
   inset: 0;
   pointer-events: none;
   z-index: 0;
+  overflow: hidden;
   background:
     radial-gradient(60% 45% at 50% -8%, rgba(46, 196, 255, 0.14), transparent 70%),
     radial-gradient(40% 35% at 85% 0%, rgba(123, 47, 190, 0.10), transparent 70%);
+}
+
+/* Light falling into deep water: soft rays from an opening above the page,
+   swaying slowly and fading with depth. */
+.waterlight::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: -12vh;
+  width: 160vmax;
+  height: 120vh;
+  transform-origin: 50% 0;
+  transform: translateX(-50%);
+  background: repeating-conic-gradient(
+    from 166deg at 50% 0%,
+    rgba(120, 215, 255, 0) 0deg,
+    rgba(120, 215, 255, 0.07) 1.6deg,
+    rgba(120, 215, 255, 0) 3.4deg,
+    rgba(120, 215, 255, 0) 5.5deg,
+    rgba(120, 215, 255, 0.045) 6.6deg,
+    rgba(120, 215, 255, 0) 8.4deg
+  );
+  -webkit-mask-image: radial-gradient(70% 85% at 50% 0%, #000 10%, transparent 78%);
+  mask-image: radial-gradient(70% 85% at 50% 0%, #000 10%, transparent 78%);
+  mix-blend-mode: screen;
+  animation: rays-sway 14s ease-in-out infinite alternate, rays-breathe 7s ease-in-out infinite alternate;
+}
+
+/* Dappled light on the water: caustic patches drifting and shimmering. */
+.waterlight::after {
+  content: "";
+  position: absolute;
+  inset: -20%;
+  background:
+    radial-gradient(9% 5% at 22% 30%, rgba(120, 215, 255, 0.07), transparent 70%),
+    radial-gradient(7% 4% at 68% 22%, rgba(120, 215, 255, 0.06), transparent 70%),
+    radial-gradient(11% 6% at 45% 55%, rgba(46, 196, 255, 0.05), transparent 70%),
+    radial-gradient(8% 4% at 80% 62%, rgba(120, 215, 255, 0.05), transparent 70%),
+    radial-gradient(10% 5% at 30% 78%, rgba(46, 196, 255, 0.045), transparent 70%),
+    radial-gradient(6% 3% at 58% 85%, rgba(120, 215, 255, 0.04), transparent 70%);
+  filter: blur(6px);
+  mix-blend-mode: screen;
+  animation: caustics-drift 22s ease-in-out infinite alternate, caustics-shimmer 3.8s ease-in-out infinite alternate;
+}
+
+@keyframes rays-sway {
+  from { transform: translateX(-50%) rotate(-3deg); }
+  to { transform: translateX(-50%) rotate(3deg); }
+}
+@keyframes rays-breathe {
+  from { opacity: 0.65; }
+  to { opacity: 1; }
+}
+@keyframes caustics-drift {
+  from { transform: translate3d(-2%, -1%, 0) scale(1); }
+  to { transform: translate3d(2%, 1.5%, 0) scale(1.06); }
+}
+@keyframes caustics-shimmer {
+  0% { opacity: 0.55; }
+  50% { opacity: 1; }
+  100% { opacity: 0.7; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .waterlight::before,
+  .waterlight::after { animation: none; }
 }
 
 .brand-mark .well-bar {
@@ -165,4 +231,5 @@
   height: 100vh;
   pointer-events: none;
   z-index: 0;
+  filter: blur(1.2px);
 }
